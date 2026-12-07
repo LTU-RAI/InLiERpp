@@ -19,6 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+viz = ["pyridescence"]
 test = ["pytest"]
 
 [project.urls]

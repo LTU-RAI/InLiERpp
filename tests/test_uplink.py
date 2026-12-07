@@ -1,5 +1,4 @@
 """The uplink encoder against the v1 fixture (fixtures/make_uplink_v1.py, PROTOCOL.md)."""
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,11 +7,12 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 import inlierpp
-from inlierpp.uplink import VERSION, decode, parse
+from inlierpp.config import UplinkConfig
+from inlierpp.uplink import decode, parse
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = np.load(ROOT / "fixtures" / "uplink_v1.npz")
-HELLO = json.loads((ROOT / "fixtures" / "uplink_v1_hello.json").read_text())
+BITS = int(FIX["residual_bits"])
 
 
 def row(name, i):
@@ -26,7 +26,7 @@ def payloads():
 
 @pytest.fixture(scope="module")
 def cfg():
-    return inlierpp.load(ROOT / "config" / "inlierpp.yaml", HELLO["sensor"])
+    return inlierpp.load(ROOT / "config" / "inlierpp.yaml", "Aeva")
 
 
 def test_encoder_reproduces_fixture(cfg):
@@ -43,7 +43,7 @@ def test_encoder_reproduces_fixture(cfg):
 
 
 def test_parse_matches_decoded():
-    bits = HELLO["residual_bits"]
+    bits = BITS
     for i, payload in enumerate(payloads()):
         m = parse(payload, bits, True)
         assert m.to_bytes() == payload
@@ -58,14 +58,10 @@ def test_parse_matches_decoded():
 def test_parse_rejects_truncation():
     payload = max(payloads(), key=len)
     with pytest.raises((ValueError, IndexError)):
-        parse(payload[:60], HELLO["residual_bits"], True)
+        parse(payload[:60], BITS, True)
 
 
-def test_hello(cfg):
-    h = inlierpp.Uplink(cfg).hello()
-    json.dumps(h)
-    assert h["protocol"] == VERSION == HELLO["protocol"]
-    for key in ("residual_bits", "incremental", "layout"):
-        assert h[key] == HELLO[key], key
-    assert set(h["versions"]) == {"inlierpp", "gelifish", "inlier", "optkey"}
-    assert set(h["config"]) == {"inlierpp", "uplink"}
+def test_stream_key(cfg):
+    assert inlierpp.Uplink(cfg).key == FIX["key"]
+    for up in (UplinkConfig(True, 3), UplinkConfig(False, BITS)):
+        assert inlierpp.Uplink(inlierpp.Config(cfg.inlierpp, up)).key != FIX["key"]

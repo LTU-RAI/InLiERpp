@@ -13,9 +13,14 @@ The server (CoMMerge++) and the system that runs robots and server together (Tok
 
 ```bash
 git clone --recursive https://github.com/nstathou/InLiERpp && cd InLiERpp
-pip install modules/GeLiFiSH/python modules/InLiER modules/opt-key
-pip install -e .
+pip install scikit-build-core pybind11 cmake ninja      # GeLiFiSH builds without isolation
+pip install --no-build-isolation modules/GeLiFiSH/python
+pip install modules/InLiER modules/opt-key
+pip install -e .                                         # ".[viz]": the live viewer too
 ```
+
+GeLiFiSH and InLiER compile their C++ cores during `pip install` (`sudo apt install build-essential cmake libeigen3-dev`).
+None of the three modules is on PyPI: install them from `modules/` before InLiERpp.
 
 The submodules are pinned: GeLiFiSH `iv27` (v1.0.0), InLiER `v1.2.0`, opt-key `v1.0.0`.
 
@@ -26,7 +31,7 @@ import inlierpp
 
 cfg = inlierpp.load("config/inlierpp.yaml", sensor="Ouster")   # None: every default
 pl, up = inlierpp.Pipeline(cfg), inlierpp.Uplink(cfg)
-send_hello({**up.hello(), "robot": "a"})           # JSON-ready dict; once, first, and on reconnect
+send_key(up.key)                                    # u4: the server checks it against its own
 for points, T_ws, stamp in scans:                  # sensor-frame points, sensor -> world pose
     closures = pl.update(points, T_ws, stamp)
     for payload in up.messages(pl, closures):      # one per new keyframe
@@ -37,6 +42,19 @@ for payload in up.messages(pl, closures):
 ```
 
 `config/inlierpp.yaml` lists every key with its default.
+
+## Viewer
+
+One robot over a recorded sequence, drawn as it runs: GeLiFiSH's map, scan and tracks, with the keyframes, closures, MSA's window and the descriptor images on top.
+
+```bash
+pip install -e ".[viz]"
+python -m inlierpp.viz --seq ~/data/helipr/Town3/Deskewed_LiDAR/Ouster --frames 0- --poses fastlio --config config/inlierpp.yaml
+```
+
+`--poses` is `gt`, `fastlio` (HeLiPR's `<Seq>/fast_lio/<Sensor>_poses.npy`) or a `.npy` of one 4×4 pose per scan.
+The window opens paused on the first scan; press play.
+A live driver (e.g. Tok2Me's robot with live odometry) feeds `inlierpp.viz.Viewer.on_update` one scan at a time instead.
 
 ## Tests
 

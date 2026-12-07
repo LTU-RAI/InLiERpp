@@ -3,9 +3,9 @@
 What one robot sends the server. `inlierpp.uplink` writes it, and CoMMergepp reads it with its own code.
 The two repos share this spec and a fixture, not Python types.
 
-A robot's uplink, for one run, is a **hello** followed by a **stream** of keyframe messages (`bytes`), one per new keyframe in the order the robot made them.
-The transport (Tok2Me: zmq, a ROS topic, a file) carries each payload whole, in an envelope of its own that names the robot, the session and the kind (hello or keyframe).
-The bytes-sent metric is the sum of `len(payload)` over keyframe messages. The hello and the envelope are transport overhead, as in stage1, and are reported apart if at all.
+A robot's uplink, for one run, is a **stream key** followed by a **stream** of keyframe messages (`bytes`), one per new keyframe in the order the robot made them.
+The transport (Tok2Me: zmq, a ROS topic, a file) carries each payload whole, in an envelope of its own that names the robot.
+The bytes-sent metric is the sum of `len(payload)` over keyframe messages. The key and the envelope are transport overhead, as in stage1, and are reported apart if at all.
 
 ## Conventions
 
@@ -13,24 +13,23 @@ The bytes-sent metric is the sum of `len(payload)` over keyframe messages. The h
 - `f4` is little-endian IEEE float32, `f8` is float64, and `u2` / `u4` are little-endian unsigned integers.
 - `deflate` is a raw deflate stream (RFC 1951, no zlib header or checksum), written by zlib at level 9 with `wbits = -15`. It ends itself: a reader finds the next field after its final block (`zlib.decompressobj(-15)`, `unused_data`).
 
-## Hello
+## Stream key
 
-A JSON object, sent before the first keyframe message and again whenever the transport reconnects (on ROS: a `transient_local` topic, so a late or restarted server still gets it).
-`Uplink.hello()` gives InLiERpp's fields, and the transport adds its own (robot, sensor, sequence or site, odometry, start time).
+Before a robot's first keyframe message, the transport sends its **stream key**: one `u4`, the CRC-32 (`zlib.crc32`) of what a reader must share with the robot to decode its stream.
+`Uplink.key` (`inlierpp.uplink.stream_key`) computes it as the CRC-32 of these fields, packed in order:
 
-| field | | the server |
-|---|---|---|
-| `protocol` | `1`, this spec's version | refuses a version it does not read |
-| `residual_bits` | `uplink.residual_bits`, 0-8 | refuses a value other than its own |
-| `incremental` | `uplink.incremental` | refuses a value other than its own |
-| `layout` | CRC-32 of the token layout (below) | refuses a value other than its own InLiER config's |
-| `session` | random 32-bit id, new each run of the robot | on a new one, drops that robot's link state (track table, members): its keyframe ids and link indices restart |
-| `versions` | `inlierpp`, `gelifish`, `inlier`, `optkey` package versions | logs |
-| `config` | the robot's `inlierpp` and `uplink` sections, sensor overrides merged in | logs |
+| field | encoding |
+|---|---|
+| protocol version (`1`) | `u1` |
+| `uplink.residual_bits` (0-8) | `u1` |
+| `uplink.incremental` | `u1` (0 or 1) |
+| `N_h N_r N_s N_a` | `u2` each |
+| `z_min z_max r_max xy_max` | `f8` each |
 
-`layout` is `zlib.crc32` of `N_h N_r N_s N_a` as `u2` each, followed by `z_min z_max r_max xy_max` as `f8` each, all from the robot's resolved InLiER config.
-Residuals decode through the bin layout, so a mismatch would rebuild wrong keypoints without any error.
-The decoder needs only `residual_bits`, `incremental` and the layout, all of which the server's own config holds: the hello checks that the robot agrees, ties a stream to one run of the robot, and records what produced it.
+The token-layout fields come from the resolved InLiER config.
+The server computes the same key from its own config and refuses a stream whose key differs.
+Residuals decode through the bin layout, so a disagreement would otherwise rebuild wrong keypoints without any error.
+The key is not part of any message or of the bytes-sent metric. How it travels, and anything else the session needs (robot id, restarts), is the transport's (Tok2Me).
 
 ## Keyframe message
 
@@ -73,7 +72,7 @@ On HeLiPR Town1-3 that adds 50 bytes over 8085 messages (2.16 MB).
 
 ## Fixture
 
-`fixtures/uplink_v1.npz` and `fixtures/uplink_v1_hello.json` hold one robot's stream: HeLiPR Town1 Aeva, scans 14800-15260, 72 keyframes, 7 closures, incremental at 4 bits.
+`fixtures/uplink_v1.npz` holds one robot's stream (its key included): HeLiPR Town1 Aeva, scans 14800-15260, 72 keyframes, 7 closures, incremental at 4 bits.
 The npz holds the payloads, what the encoder took to write them, and what a reader must decode from them: pose, `T_ground`, `base`, token ids, keypoints rebuilt in the sensor frame, each keyframe's members, and closures.
 `fixtures/make_uplink_v1.py` documents the arrays and regenerates them.
 InLiERpp's `tests/test_uplink.py` re-encodes the inputs and checks the payloads byte for byte.

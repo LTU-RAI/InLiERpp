@@ -1,4 +1,4 @@
-"""Writes the uplink v1 fixture (``PROTOCOL.md``): ``uplink_v1.npz`` and ``uplink_v1_hello.json`` here.
+"""Writes the uplink v1 fixture (``PROTOCOL.md``): ``uplink_v1.npz`` here.
 
     python fixtures/make_uplink_v1.py <HeLiPR root>      # e.g. ~/data/inlierpp_data/helipr
 
@@ -10,7 +10,7 @@ holds, per keyframe, in message order:
   keypoints and token ids, and the closures sent with it -- ``tests/test_uplink.py`` re-encodes
   them.  Keypoints and token ids are kept for the tracks new in that keyframe only, the rest are 0:
   the incremental encoder reads no others;
-* the payloads (``inc``), concatenated, with offsets;
+* the stream key (``key``) and the payloads (``inc``), concatenated, with offsets;
 * the payloads decoded by this spec's rules (``dec_*``, incremental): pose and ``T_ground`` from
   the float32 fields, ``base``, the token ids and the keypoints rebuilt from bins and residuals in
   the keyframe's sensor frame (its new tracks, in ``tokens`` order), the keyframe's members after
@@ -18,7 +18,6 @@ holds, per keyframe, in message order:
 
 Variable-length rows are concatenated, ``<name>_off`` (n + 1) giving where row ``i`` starts and ends.
 """
-import json
 import math
 import sys
 from pathlib import Path
@@ -72,7 +71,6 @@ def main(root):
     seq.poses = np.linalg.inv(T[LO]) @ T
     pl = inlierpp.Pipeline(cfg)
     inc = Uplink(cfg)
-    inc.session = 0
     rec = {k: [] for k in ("k", "T_ws", "plane", "T_ground", "p", "tok", "ids", "loops", "inc", "all_p")}
     sent: set = set()
 
@@ -111,7 +109,8 @@ def main(root):
 
     out = {"in_k": np.array(rec["k"]), "in_T_ws": np.array(rec["T_ws"]), "in_plane": np.array(rec["plane"]),
            "in_T_ground": np.array(rec["T_ground"]), "dec_pose": np.array(dec["pose"]),
-           "dec_T_ground": np.array(dec["T_ground"]), "dec_base": np.array(dec["base"])}
+           "dec_T_ground": np.array(dec["T_ground"]), "dec_base": np.array(dec["base"]),
+           "key": np.uint32(inc.key), "residual_bits": np.uint8(bits)}
     for name, rows, dtype, width in (("in_p", rec["p"], np.float64, 3), ("in_tok", rec["tok"], np.int64, None),
                                      ("in_ids", rec["ids"], np.int64, None),
                                      ("in_loop_match", [[j for j, _ in L] for L in rec["loops"]], np.int64, None),
@@ -123,9 +122,6 @@ def main(root):
                                      ("dec_loop_T", dec["loop_T"], np.float64, 16)):
         out[name], out[name + "_off"] = cat(rows, dtype, width)
     np.savez_compressed(HERE / "uplink_v1.npz", **out)
-    hello = inc.hello()
-    hello.update(robot="a", sensor=SENSOR, sequence=SEQ, frames=f"{LO}-{HI}", odometry="fastlio")
-    (HERE / "uplink_v1_hello.json").write_text(json.dumps(hello, indent=1) + "\n")
 
     # sanity: each rebuilt keypoint lies near one of its keyframe's own (within its residual step)
     near = [cKDTree(p).query(q)[0] for p, q in zip(rec["all_p"], dec["p"]) if len(q)]
