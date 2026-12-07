@@ -70,3 +70,11 @@ Each message depends on the ones before it, so delivery must keep the order. A l
 A message is exactly the layout stage1 counted (`Message.nbytes`, plus `loop_nbytes` per closure), except for an empty `tokens` or `flips`.
 stage1 counted 0 bytes there and this layout sends 2, so the reader can tell where each field ends.
 On HeLiPR Town1-3 that adds 50 bytes over 8085 messages (2.16 MB).
+
+## Fixture
+
+`fixtures/uplink_v1.npz` and `fixtures/uplink_v1_hello.json` hold one robot's stream: HeLiPR Town1 Aeva, scans 14800-15260, 72 keyframes, 7 closures, incremental at 4 bits.
+The npz holds the payloads, what the encoder took to write them, and what a reader must decode from them: pose, `T_ground`, `base`, token ids, keypoints rebuilt in the sensor frame, each keyframe's members, and closures.
+`fixtures/make_uplink_v1.py` documents the arrays and regenerates them.
+InLiERpp's `tests/test_uplink.py` re-encodes the inputs and checks the payloads byte for byte.
+A reader (CoMMergepp) copies the fixture and checks its decoded output against the `dec_*` arrays.

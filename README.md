@@ -37,3 +37,9 @@ for payload in up.messages(pl, closures):
 ```
 
 `config/inlierpp.yaml` lists every key with its default.
+
+## Tests
+
+```bash
+pip install -e ".[test]" && pytest tests
+```

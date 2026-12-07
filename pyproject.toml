@@ -18,6 +18,9 @@ dependencies = [
     "optkey>=1.0,<2",
 ]
 
+[project.optional-dependencies]
+test = ["pytest"]
+
 [project.urls]
 Homepage = "https://github.com/nstathou/InLiERpp"
 
