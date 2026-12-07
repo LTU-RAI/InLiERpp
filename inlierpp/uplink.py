@@ -1,8 +1,8 @@
-"""What a robot sends the server: one ``bytes`` payload per keyframe, after a stream header.
+"""What a robot sends the server: a hello, then one ``bytes`` payload per keyframe.
 
-``PROTOCOL.md`` is the spec.  A robot's stream starts with :func:`header` (protocol version,
-``uplink`` mode, a hash of the InLiER token layout), then one :class:`Message` per new keyframe,
-in order: its id, pose and ground plane, its tokens sorted and deflated (:func:`encode`), each
+``PROTOCOL.md`` is the spec.  :meth:`Uplink.hello` describes the stream (protocol version,
+``uplink`` mode, a hash of the InLiER token layout, a session id, versions and config); the
+transport sends it first.  Then one :class:`Message` per new keyframe, in order: its id, pose and ground plane, its tokens sorted and deflated (:func:`encode`), each
 keypoint's place in its token's bin in ``uplink.residual_bits`` bits per axis (:func:`residuals`),
 and the robot's own closures from it.  Under ``uplink.incremental`` each track goes on the link
 once, with the first keyframe holding it (:class:`Link`): the stream then needs ordered delivery.
@@ -14,21 +14,22 @@ flips field is an empty deflate stream (2 bytes) instead of nothing, so every fi
 from __future__ import annotations
 
 import math
+import secrets
 import struct
 import zlib
 from collections import defaultdict
 from dataclasses import dataclass, field
+from importlib.metadata import PackageNotFoundError, version
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from inlier import InLiER_Config, unpack_token_ids
 from scipy.spatial.transform import Rotation
 
-__all__ = ["VERSION", "POSE", "PLANE", "Header", "Link", "Message", "Uplink",
-           "decode", "encode", "header", "layout_hash", "leb128", "pack_residuals", "parse", "parse_header",
-           "pose_bytes", "residuals", "unleb128"]
+__all__ = ["VERSION", "POSE", "PLANE", "Link", "Message", "Uplink", "decode", "encode", "layout_hash",
+           "leb128", "pack_residuals", "parse", "pose_bytes", "residuals", "unleb128"]
 
-#: protocol version, the header's first byte
+#: protocol version, the hello's ``protocol``
 VERSION = 1
 #: bytes of a pose: its rotation vector and translation, 6 little-endian float32 (:func:`pose_bytes`)
 POSE = 24
@@ -119,33 +120,6 @@ def layout_hash(cfg: InLiER_Config) -> int:
     ``z_min z_max r_max xy_max`` as little-endian float64."""
     return zlib.crc32(struct.pack("<4H4d", int(cfg.N_h), int(cfg.N_r), int(cfg.N_s), int(cfg.N_a),
                                   float(cfg.z_min), float(cfg.z_max), float(cfg.r_max), float(cfg.xy_max)))
-
-
-@dataclass
-class Header:
-    """A stream's first payload, :data:`VERSION` and the uplink mode the messages follow."""
-
-    version: int
-    residual_bits: int
-    incremental: bool
-    layout: int                         # :func:`layout_hash` of the robot's InLiER config
-
-    def to_bytes(self) -> bytes:
-        return struct.pack("<BBI", self.version, self.residual_bits | self.incremental << 4, self.layout)
-
-
-def header(cfg) -> bytes:
-    """The stream header of a robot running ``cfg`` (:class:`inlierpp.config.Config`): 6 bytes."""
-    return Header(VERSION, cfg.uplink.residual_bits, cfg.uplink.incremental,
-                  layout_hash(cfg.inlierpp.inlier.inlier)).to_bytes()
-
-
-def parse_header(payload: bytes) -> Header:
-    """:func:`header` back; a version other than :data:`VERSION` is an error."""
-    version, mode, layout = struct.unpack("<BBI", payload)
-    if version != VERSION:
-        raise ValueError(f"uplink protocol version {version}; this reader is {VERSION}")
-    return Header(version, mode & 0x0F, bool(mode & 0x10), layout)
 
 
 @dataclass
@@ -245,16 +219,27 @@ class Link:
 
 
 class Uplink:
-    """One robot's side of the link: :meth:`header` once, then :meth:`messages` after every
+    """One robot's side of the link, for one run: :meth:`hello` first, then :meth:`messages` after every
     ``Pipeline.update`` / ``finish``."""
 
     def __init__(self, cfg) -> None:
         self.cfg = cfg
         self.bits = cfg.uplink.residual_bits
         self.link = Link() if cfg.uplink.incremental else None
+        self.session = secrets.randbits(32)             # this run's: a restarted robot starts a new one
 
-    def header(self) -> bytes:
-        return header(self.cfg)
+    def hello(self) -> dict:
+        """This stream's description (``PROTOCOL.md``, Hello), JSON-ready; the transport adds its own
+        fields (robot, sensor, ...) and sends it before the first message, and again on a reconnect."""
+        def ver(pkg: str) -> Optional[str]:
+            try:
+                return version(pkg)
+            except PackageNotFoundError:
+                return None
+        return {"protocol": VERSION, "residual_bits": self.bits, "incremental": self.link is not None,
+                "layout": layout_hash(self.cfg.inlierpp.inlier.inlier), "session": self.session,
+                "versions": {pkg: ver(pkg) for pkg in ("inlierpp", "gelifish", "inlier", "optkey")},
+                "config": self.cfg.source}
 
     def message(self, pl, j: int, loops: Sequence[Tuple[int, bytes]] = ()) -> Message:
         """Keyframe ``j`` of pipeline ``pl``, with the robot's closures from it."""

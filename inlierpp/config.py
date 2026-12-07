@@ -15,6 +15,7 @@ dataclasses' defaults below, which ``config/inlierpp.yaml`` lists; unknown keys 
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -90,6 +91,7 @@ class UplinkConfig:
 class Config:
     inlierpp: InlierppConfig
     uplink: UplinkConfig = field(default_factory=UplinkConfig)
+    source: dict = field(default_factory=dict)  # the inlierpp and uplink sections as given, sensor overrides in
 
 
 def _check(data: dict, where: str) -> None:
@@ -142,4 +144,4 @@ def load(path: Optional[Path | str] = None, sensor: Optional[str] = None) -> Con
         # threshold 0 would accept every verified pair: a failed verification scores exactly 0
         raise ValueError(f"{where}: needs inlierpp.msa.min_dist >= 0, inlierpp.descriptor wait_mult >= 0, r > 0, "
                          f"seen_within >= 0, inlierpp.closures threshold > 0 and 0 < fit <= 1")
-    return Config(InlierppConfig(gc, ic, msa, desc, clo), up)
+    return Config(InlierppConfig(gc, ic, msa, desc, clo), up, copy.deepcopy(data))

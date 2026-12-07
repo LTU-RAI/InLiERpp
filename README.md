@@ -26,7 +26,7 @@ import inlierpp
 
 cfg = inlierpp.load("config/inlierpp.yaml", sensor="Ouster")   # None: every default
 pl, up = inlierpp.Pipeline(cfg), inlierpp.Uplink(cfg)
-send(up.header())                                   # once, first
+send_hello({**up.hello(), "robot": "a"})           # JSON-ready dict; once, first, and on reconnect
 for points, T_ws, stamp in scans:                  # sensor-frame points, sensor -> world pose
     closures = pl.update(points, T_ws, stamp)
     for payload in up.messages(pl, closures):      # one per new keyframe

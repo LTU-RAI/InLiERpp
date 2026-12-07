@@ -3,8 +3,9 @@
 What one robot sends the server. `inlierpp.uplink` writes it, and CoMMergepp reads it with its own code.
 The two repos share this spec and a fixture, not Python types.
 
-A robot's uplink is a **stream** of payloads (`bytes`): one header, then one message per new keyframe in the order the robot made them.
-The transport (zmq, ROS `uint8[]`, a file) carries each payload whole and adds the robot's id. The bytes-sent metric is `len(payload)`.
+A robot's uplink, for one run, is a **hello** followed by a **stream** of keyframe messages (`bytes`), one per new keyframe in the order the robot made them.
+The transport (Tok2Me: zmq, a ROS topic, a file) carries each payload whole, in an envelope of its own that names the robot, the session and the kind (hello or keyframe).
+The bytes-sent metric is the sum of `len(payload)` over keyframe messages. The hello and the envelope are transport overhead, as in stage1, and are reported apart if at all.
 
 ## Conventions
 
@@ -12,17 +13,24 @@ The transport (zmq, ROS `uint8[]`, a file) carries each payload whole and adds t
 - `f4` is little-endian IEEE float32, `f8` is float64, and `u2` / `u4` are little-endian unsigned integers.
 - `deflate` is a raw deflate stream (RFC 1951, no zlib header or checksum), written by zlib at level 9 with `wbits = -15`. It ends itself: a reader finds the next field after its final block (`zlib.decompressobj(-15)`, `unused_data`).
 
-## Header: the stream's first payload, 6 bytes
+## Hello
 
-| bytes | field | |
+A JSON object, sent before the first keyframe message and again whenever the transport reconnects (on ROS: a `transient_local` topic, so a late or restarted server still gets it).
+`Uplink.hello()` gives InLiERpp's fields, and the transport adds its own (robot, sensor, sequence or site, odometry, start time).
+
+| field | | the server |
 |---|---|---|
-| 1 | `version` | `1` |
-| 1 | `mode` | bits 0-3: `uplink.residual_bits` (0-8); bit 4: `uplink.incremental` |
-| 4 | `layout` | `u4`, CRC-32 of the token layout (below) |
+| `protocol` | `1`, this spec's version | refuses a version it does not read |
+| `residual_bits` | `uplink.residual_bits`, 0-8 | refuses a value other than its own |
+| `incremental` | `uplink.incremental` | refuses a value other than its own |
+| `layout` | CRC-32 of the token layout (below) | refuses a value other than its own InLiER config's |
+| `session` | random 32-bit id, new each run of the robot | on a new one, drops that robot's link state (track table, members): its keyframe ids and link indices restart |
+| `versions` | `inlierpp`, `gelifish`, `inlier`, `optkey` package versions | logs |
+| `config` | the robot's `inlierpp` and `uplink` sections, sensor overrides merged in | logs |
 
 `layout` is `zlib.crc32` of `N_h N_r N_s N_a` as `u2` each, followed by `z_min z_max r_max xy_max` as `f8` each, all from the robot's resolved InLiER config.
-The server rejects a stream whose `version` it does not read, or whose `layout` differs from its own InLiER config.
 Residuals decode through the bin layout, so a mismatch would rebuild wrong keypoints without any error.
+The decoder needs only `residual_bits`, `incremental` and the layout, all of which the server's own config holds: the hello checks that the robot agrees, ties a stream to one run of the robot, and records what produced it.
 
 ## Keyframe message
 

@@ -10,8 +10,8 @@ from inlierpp.config import Config, load
 from inlierpp.descriptor import build, ground_transform
 from inlierpp.keyframes import KeyframeSampler, Window
 from inlierpp.pipeline import Built, Closure, Pipeline, Query
-from inlierpp.uplink import Uplink, parse, parse_header
+from inlierpp.uplink import Uplink, parse
 
 __version__ = "0.1.0"
 __all__ = ["Config", "load", "Pipeline", "Closure", "Built", "Query", "KeyframeSampler", "Window",
-           "Uplink", "parse", "parse_header", "build", "ground_transform"]
+           "Uplink", "parse", "build", "ground_transform"]
