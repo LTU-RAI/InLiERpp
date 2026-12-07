@@ -1,0 +1,9 @@
+[submodule "modules/GeLiFiSH"]
+	path = modules/GeLiFiSH
+	url = https://github.com/LTU-RAI/GeLiFiSH.git
+[submodule "modules/InLiER"]
+	path = modules/InLiER
+	url = https://github.com/LTU-RAI/InLiER.git
+[submodule "modules/opt-key"]
+	path = modules/opt-key
+	url = https://github.com/LTU-RAI/opt-key.git

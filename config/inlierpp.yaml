@@ -1,0 +1,65 @@
+## InLiER++: each robot runs GeLiFiSH keypoints -> MSA keyframes -> InLiER descriptors and closures,
+## and sends the server what `uplink` says.  Every key at its default: omitted keys keep these values,
+## unknown keys are an error.  A run's YAML may hold other packages' sections too (they are left to
+## them); per-sensor overrides go under `sensors`, in the same layout (inlierpp.load(path, sensor)).
+
+inlierpp:             # each robot
+  gelifish:           # overrides per GeLiFiSH section (preprocess, ground, mos, keypoints); every key and
+                      # its default is in GeLiFiSH's config/gelifish.yaml.  The detector keys it shares
+                      # with InLiER are set under inlier.encoder
+    preprocess: {min_range: 5.0}   # inlierpp's default (inlierpp.config.GELIFISH); GeLiFiSH's own is 3.0
+
+  msa:                # keyframes: a candidate gate, then opt-key's RMIP_Online at opt-key's
+                      # config/pr_config.yaml values
+    min_dist: 0.5     # m, straight line: a scan becomes a candidate only this far from the last one, so
+                      # a crawl or a stop doesn't flood MSA's window (and shrink its mean step)
+    window_size: 10   # candidates per window
+    alpha: 1.0
+    beta: 1.0
+    min_mult: 0.1     # keyframe spacing in [min_mult, max_mult] x the mean scan-to-scan step
+    max_mult: 5.0
+    seed: 0           # the RNG RMIP's Jacobian fallback draws from (each robot its own stream)
+
+  descriptor:         # what a keyframe's InLiER descriptor holds, and when it is built
+    r: null           # m, the cylinder (xy) around the candidate; null: InLiER's min(r_max, xy_max)
+    seen_within: 100.0  # m: a track counts only if GeLiFiSH still saw it at most this far (along the
+                      # trajectory) before the candidate, or later.  Keeps an earlier pass of the
+                      # same place out of the descriptor, and stale tracks of this one
+    min_height: null  # m over the candidate's ground plane: tracks below it are left out (road surface a
+                      # low-mounted sensor keeps detecting); null: none left out
+    wait_mult: 2.0    # a candidate's descriptor is built once round(wait_mult x msa.window_size) moving
+                      # scans (>= 1 cm) followed it, so the tracks around it can turn persistent
+
+  inlier: {}          # InLiER's own config format (encoder, stage1, stage2, rerank, verify, gicp), merged
+                      # onto its packaged default.yaml; encoder's detector keys set GeLiFiSH's too
+
+  closures:           # the robot's own loop closures
+    exclude: 50.0     # m of trajectory: a keyframe is matched only against keyframes at least this far
+                      # behind it; nearer ones can share tracks with it (a track stays in view for up
+                      # to ~2 x r of travel)
+    threshold: 0.4    # a closure is a verified match with keypoint inlier ratio >= this, as in
+                      # `inlier run --threshold` (whose docs use 0.35); set it per deployment
+    fit: null         # set: a closure is a verified match whose refine fit (inlierpp.register) reaches
+                      # this instead, posed by it
+
+uplink:               # what each robot sends the server per keyframe (PROTOCOL.md): its tokens, their
+                      # residuals, its pose and ground plane, and its own closures
+  incremental: true   # true: each track goes to the server once, with the first keyframe holding it, and
+                      # each keyframe names the sent tracks that joined or left it (flips); the server
+                      # rebuilds every keyframe from its table.  The stream then needs ordered delivery.
+                      # HeLiPR Town1-3: 15x fewer bytes, top-1 no worse; MCD ntu_day: 7.8x fewer,
+                      # RMSE 0.69 -> 0.70 m | false: every keyframe in full
+  residual_bits: 4    # per axis, each keypoint's place in its token's bin, sent with the tokens: the
+                      # server rebuilds 1.the keypoints (4: 1.5 B a keypoint, registers as well as float32
+                      # on HeLiPR) | 0: none, the server has the bins' centres
+
+sensors: {}           # per sensor (e.g. HeLiPR's Ouster, Avia, Aeva): overrides in the layout above
+  # Aeva:             # 120 deg FOV, low mount: Town1 (GT), 793 revisits -- defaults: no closure;
+  #                   # these: fit >= 0.14 gives 88, none over 12 m off, on 43 revisits
+  #   inlierpp:
+  #     gelifish:
+  #       ground: {radius: 40.0, percentile: 1.0, low_band: 0.5}   # ground at -1.6 m, 2 deg (defaults: -1.05 m, 4.5 deg)
+  #       keypoints: {l_miss: -0.2, novel_frac: 0.2}  # persistence kinder to a narrow FOV:
+  #                       # same-place keypoint overlap 2 % -> 18 %
+  #     descriptor: {min_height: 0.3}   # 22 % of Aeva's keypoints lie on the road
+  #     closures: {fit: 0.14}
