@@ -4,6 +4,8 @@
 ## them); per-sensor overrides go under `sensors`, in the same layout (inlierpp.load(path, sensor)).
 
 inlierpp:             # each robot
+  robot: ""           # the robot's name (ROS name tokens, e.g. a or fleet/a): the ROS node publishes under
+                      # <robot>/inlierpp/ | "": under inlierpp/ alone.  Not part of the uplink or its key
   gelifish:           # overrides per GeLiFiSH section (preprocess, ground, mos, keypoints); every key and
                       # its default is in GeLiFiSH's config/gelifish.yaml.  The detector keys it shares
                       # with InLiER are set under inlier.encoder

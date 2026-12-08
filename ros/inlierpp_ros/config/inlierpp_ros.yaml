@@ -1,0 +1,17 @@
+# inlierpp_ros node parameters.  The pipeline's settings are not ROS parameters: they are InLiERpp's own YAML
+# (`config`), the same file the Python package reads.  Read once at startup.
+/**:
+  ros__parameters:
+    config: ""                 # InLiERpp YAML (config/inlierpp.yaml lists every key); "": every default
+    sensor: ""                 # that file's sensors.<sensor> overrides; "": none
+    robot: ""                  # overrides its inlierpp.robot: the topics go under <robot>/inlierpp/; "": the file's
+    # Input: a PointCloud2 in the sensor's frame, deskewed (each scan one rigid snapshot), e.g. FAST-LIO's
+    # /cloud_registered_body (frame body) or GLIM's deskewed points.
+    cloud_topic: /cloud_registered_body
+    # The gravity-aligned frame the scan's pose is looked up in (TF: world_frame <- the cloud's frame at its
+    # stamp), e.g. FAST-LIO camera_init, GLIM odom / map.
+    world_frame: camera_init
+    tf_timeout: 0.1            # s to wait for that transform; the scan is skipped without it
+    input_reliable: false      # reliable input QoS: every scan of a reliable publisher (a bag); false (best
+                               # effort) is what a sensor driver publishes
+    log_period: 5.0            # s between status lines; 0: none

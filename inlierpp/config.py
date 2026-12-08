@@ -1,6 +1,7 @@
 """A run's YAML -> the robot's configuration: its ``inlierpp`` and ``uplink`` sections.
 
-* ``inlierpp``: ``gelifish`` (overrides per GeLiFiSH section), ``msa`` (the candidate gate and
+* ``inlierpp``: ``robot`` (the robot's name, the namespace of its ROS topics), ``gelifish``
+  (overrides per GeLiFiSH section), ``msa`` (the candidate gate and
   opt-key's ``RMIP_Online`` arguments), ``descriptor`` (what a keyframe's descriptor holds),
   ``inlier`` (InLiER's own format, merged onto its packaged ``default.yaml``) and ``closures`` (the
   robot's own).  The detector keys GeLiFiSH and InLiER must agree on are set once, in
@@ -15,6 +16,7 @@ dataclasses' defaults below, which ``config/inlierpp.yaml`` lists; unknown keys 
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -37,8 +39,11 @@ SHARED = {"N_h": "N_h", "z_min": "z_min", "z_max": "z_max", "cell_size": "cell_s
 #: overrides them.  min_range: stage1's GeLiFiSH (bf551fc) loaded 5.0 from its config; v1.0.0's default is 3.0
 GELIFISH = {"preprocess.min_range": 5.0}
 
-#: the sections this package reads, and the subsections they hold (None: keys of its own only)
-SECTIONS = {"inlierpp": ("gelifish", "msa", "descriptor", "inlier", "closures"), "uplink": None}
+#: the sections this package reads, and the keys they hold (None: keys of its own only)
+SECTIONS = {"inlierpp": ("robot", "gelifish", "msa", "descriptor", "inlier", "closures"), "uplink": None}
+
+#: a robot name: one or more ROS name tokens, joined by "/"
+ROBOT = re.compile(r"[A-Za-z][A-Za-z0-9_]*(/[A-Za-z][A-Za-z0-9_]*)*")
 
 
 @dataclass
@@ -73,6 +78,7 @@ class ClosuresConfig:
 class InlierppConfig:
     gelifish: GelifishConfig
     inlier: ResolvedConfig
+    robot: str = ""                     # the robot's name: inlierpp_ros publishes under <robot>/inlierpp/; "": none
     msa: MsaConfig = field(default_factory=MsaConfig)
     descriptor: DescriptorConfig = field(default_factory=DescriptorConfig)
     closures: ClosuresConfig = field(default_factory=ClosuresConfig)
@@ -123,6 +129,10 @@ def load(path: Optional[Path | str] = None, sensor: Optional[str] = None) -> Con
     up = UplinkConfig(**data["uplink"])
     if not 0 <= up.residual_bits <= 8:
         raise ValueError(f"{where}: uplink.residual_bits is 0-8")
+    robot = data["inlierpp"].get("robot") or ""
+    if robot and not (isinstance(robot, str) and ROBOT.fullmatch(robot)):
+        raise ValueError(f"{where}: inlierpp.robot {robot!r} is not a ROS name: letters, digits and _, "
+                         f"each part starting with a letter, parts joined by /")
 
     base = yaml.safe_load(INLIER_DEFAULT_PATH.read_text())
     ic = resolve(deep_merge(base, sub("inlier")), mode="deploy")
@@ -142,4 +152,4 @@ def load(path: Optional[Path | str] = None, sensor: Optional[str] = None) -> Con
         # threshold 0 would accept every verified pair: a failed verification scores exactly 0
         raise ValueError(f"{where}: needs inlierpp.msa.min_dist >= 0, inlierpp.descriptor wait_mult >= 0, r > 0, "
                          f"seen_within >= 0, inlierpp.closures threshold > 0 and 0 < fit <= 1")
-    return Config(InlierppConfig(gc, ic, msa, desc, clo), up)
+    return Config(InlierppConfig(gc, ic, robot, msa, desc, clo), up)

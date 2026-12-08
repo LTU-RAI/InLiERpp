@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>inlierpp_ros</name>
+  <version>0.1.0</version>
+  <description>ROS 2 node of InLiER++: one robot's keyframes, loop closures and uplink messages.</description>
+  <maintainer email="niksta@ltu.se">Nikolaos Stathoulopoulos</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+  <!-- inlierpp itself (and GeLiFiSH, InLiER, opt-key) comes from InLiERpp's venv, not rosdep: see the README -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>inlierpp_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>sensor_msgs_py</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>tf2_ros_py</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

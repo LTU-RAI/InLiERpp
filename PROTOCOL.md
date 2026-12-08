@@ -30,6 +30,7 @@ The token-layout fields come from the resolved InLiER config.
 The server computes the same key from its own config and refuses a stream whose key differs.
 Residuals decode through the bin layout, so a disagreement would otherwise rebuild wrong keypoints without any error.
 The key is not part of any message or of the bytes-sent metric. How it travels, and anything else the session needs (robot id, restarts), is the transport's (Tok2Me).
+On ROS 2, `inlierpp_ros` sends the key as the first message of the robot's uplink topic: a 4-byte payload, which no keyframe message can be (the shortest is 39 bytes).
 
 ## Keyframe message
 
