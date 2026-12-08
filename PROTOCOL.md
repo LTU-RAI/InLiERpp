@@ -57,7 +57,7 @@ Azimuth bins are `2π / N_a` wide and centred at `ab·width − π`.
 Height bins split `[z_min, z_max]` into `N_h`.
 The robot computes residuals against `T_ground` at float64. The receiver's float32 plane puts its rebuilt frame within about 1e-7 m of that.
 
-**Incremental** (`mode` bit 4). Each GeLiFiSH track goes on the link once, with the first keyframe that holds it.
+**Incremental** (`uplink.incremental`, fixed by the stream key). Each GeLiFiSH track goes on the link once, with the first keyframe that holds it.
 Tracks are numbered in the order sent, starting at 0: this message's new tracks are `base, base+1, …`, in `tokens` order.
 `flips` lists the earlier-sent tracks that joined or left the keyframe since the robot's previous keyframe. The keyframe's tracks are the previous ones, XOR the flips, plus the new ones.
 Each message depends on the ones before it, so delivery must keep the order. A lost message leaves a gap in the numbering (`base` tells), and its flips are lost with it.
