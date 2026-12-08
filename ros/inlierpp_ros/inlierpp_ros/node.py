@@ -26,8 +26,8 @@ are latched; the others are built only while something subscribes to them:
 
 With ``viewer`` (the default) it also opens InLiERpp's live viewer (:class:`inlierpp.viz.Viewer`, as
 ``python -m inlierpp.viz`` draws a recorded run) on the node's own pipeline; without a display it runs on without
-it, and closing the window leaves the node running.  The viewer starts playing; its pause holds the pipeline, and
-the scans that come meanwhile are dropped (best-effort input) or queue (reliable, up to 10).
+it, and closing the window leaves the node running.  It is live: no pause, step or fps cap, so it never holds the
+pipeline.
 
 On SIGINT (Ctrl+C) or SIGTERM it finishes: at the next scan boundary it builds the candidates still queued
 (``Pipeline.finish``), sends their keyframes, and waits up to :data:`ACK_WAIT` for the readers to have the stream.
@@ -220,8 +220,7 @@ class InlierppNode(Node):
         elif viewer:
             try:
                 from inlierpp.viz import Viewer         # pyridescence, only for the viewer
-                self.viewer = Viewer(self.pl, title=f"inlierpp -- {cfg.inlierpp.robot or 'robot'}")
-                self.viewer.play()
+                self.viewer = Viewer(self.pl, title=f"inlierpp -- {cfg.inlierpp.robot or 'robot'}", live=True)
             except Exception as e:                      # noqa: BLE001 -- the stream must not depend on the window
                 self.get_logger().warn(f"viewer: {e!r}, running without it")
         self.get_logger().info(f"{cloud_topic} -> {self.get_namespace().rstrip('/')}/{ns}/"
@@ -251,7 +250,7 @@ class InlierppNode(Node):
         if any(n.startswith("gelifish_") for n in self.pubs):
             self.publish_gelifish(msg.header)
         self.busy += time.perf_counter() - t0
-        if self.viewer is not None:                     # last, and not timed: it renders, and holds while paused
+        if self.viewer is not None:                     # last, and not timed: it renders
             self.drawn = time.perf_counter()
             if not self.viewer.on_update(stamp, T, closures, payloads=payloads):
                 self.viewer_closed()
@@ -354,14 +353,8 @@ def main(argv=None) -> None:
     rclpy.init(args=argv, signal_handler_options=SignalHandlerOptions.NO)
     stop = threading.Event()
     node = None
-
-    def on_signal(*_) -> None:                         # acted on between scans, never inside one; repeats are no-ops
-        stop.set()
-        if getattr(node, "viewer", None) is not None:
-            node.viewer.play()                          # out of a pause, which would hold the scan forever
-
     for s in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(s, on_signal)
+        signal.signal(s, lambda *_: stop.set())        # acted on between scans, never inside one; repeats are no-ops
     try:
         node = InlierppNode()
         ex = SingleThreadedExecutor()

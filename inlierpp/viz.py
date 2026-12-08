@@ -308,8 +308,12 @@ def axes(poses: np.ndarray, length: float = AXIS_LENGTH) -> Tuple[np.ndarray, np
 class Viewer(_GelifishViewer):
     """GeLiFiSH's viewer over the pipeline's GeLiFiSH, with the pipeline's own layers on top."""
 
-    def __init__(self, pipeline: Pipeline, *, sigma: Optional[float] = None, title: str = "inlierpp") -> None:
+    def __init__(self, pipeline: Pipeline, *, sigma: Optional[float] = None, title: str = "inlierpp",
+                 live: bool = False) -> None:
+        """``live``: the scans come as they happen (a ROS node), so the viewer never holds the run: no pause, step
+        or fps cap, and it plays from the first scan."""
         super().__init__(pipeline.gf, sigma=sigma, title=title)
+        self._live = self._playing = live
         self._theme = _theme(self._imgui)
         self._images: list = []               # (name, texture): the picked descriptor's H / R / A
         self._pl = pipeline
@@ -398,10 +402,6 @@ class Viewer(_GelifishViewer):
 
     # -- a live driver's ---------------------------------------------------
 
-    def play(self) -> None:
-        """Play, from now on or out of a pause: a live driver's, whose stream must not wait on one."""
-        self._playing = True
-
     def spin(self) -> bool:
         """One frame between updates, so the window answers while no scan comes.  ``False`` once it is closed."""
         return self._viewer.spin_once()
@@ -442,6 +442,13 @@ class Viewer(_GelifishViewer):
             self._sent(payloads)
             self._sample(force=True)
         super().finish()
+
+    def _pump(self) -> None:
+        """Render; live, nothing more (gelifish's waits on its pause and fps cap)."""
+        if self._live:
+            self._viewer.spin_once()
+        else:
+            super()._pump()
 
     def _tick(self, stamp: float) -> None:
         """Fold this scan into the scan rate: wall and data seconds since the last one."""
@@ -701,7 +708,8 @@ class Viewer(_GelifishViewer):
         before = self._state()
         if imgui.begin_main_menu_bar():
             if imgui.begin_menu("Playback"):
-                _, self._fps_cap = imgui.slider_float("fps (0 = free)", self._fps_cap, 0.0, 60.0, "%.0f")
+                if not self._live:
+                    _, self._fps_cap = imgui.slider_float("fps (0 = free)", self._fps_cap, 0.0, 60.0, "%.0f")
                 if imgui.menu_item("Close"):
                     self._viewer.close()
                 imgui.end_menu()
@@ -763,10 +771,13 @@ class Viewer(_GelifishViewer):
                 imgui.end_menu()
             W = int(self._viewer.window_size()[0])
             imgui.set_cursor_pos_x(max(imgui.get_cursor_pos_x(), W / 2 - imgui.get_frame_height()))
-            if self._icon("##play", "pause" if self._playing else "play"):
-                self._playing = not self._playing
-            if self._icon("##step", "step"):
-                self._step = True
+            if self._live:
+                imgui.text("live")
+            else:
+                if self._icon("##play", "pause" if self._playing else "play"):
+                    self._playing = not self._playing
+                if self._icon("##step", "step"):
+                    self._step = True
             s = self._pl.s[-1] if self._pl.s else 0.0
             rate = "paused" if not self._playing else "" if self._rate is None else \
                 f"{1 / self._rate[0]:4.1f} Hz  {self._rate[1] / self._rate[0]:.2f}\u00d7 real time"

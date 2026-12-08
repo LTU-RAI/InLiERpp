@@ -76,7 +76,7 @@ ros2 launch inlierpp_ros inlierpp.launch.py config:=$PWD/src/InLiERpp/config/inl
     cloud_topic:=/cloud_registered_body world_frame:=camera_init [rviz:=true] [use_sim_time:=true]
 ```
 
-The node opens InLiERpp's live viewer by default (`inlierpp.viz`, as `python -m inlierpp.viz` draws a recorded run), on its own pipeline. `viewer:=false` runs it without, as on a robot. Without a display it runs without the viewer anyway, and closing the window leaves the node running. The viewer starts playing. Its pause holds the pipeline, so scans that arrive meanwhile are dropped (best-effort input) or queue (reliable, up to 10).
+The node opens InLiERpp's live viewer by default (`inlierpp.viz`, as `python -m inlierpp.viz` draws a recorded run), on its own pipeline. `viewer:=false` runs it without, as on a robot. Without a display it runs without the viewer anyway, and closing the window leaves the node running. It is live: no pause, step or fps cap, so it never holds the pipeline.
 
 `rviz:=true` also opens RViz, with `ros/inlierpp_ros/rviz/inlierpp.rviz`.
 
