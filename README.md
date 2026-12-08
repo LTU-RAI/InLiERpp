@@ -13,14 +13,18 @@ The server (CoMMerge++) and the system that runs robots and server together (Tok
 
 ```bash
 git clone --recursive https://github.com/nstathou/InLiERpp && cd InLiERpp
+python3 -m venv .venv && . .venv/bin/activate           # every command below, and every run, in it
 pip install scikit-build-core pybind11 cmake ninja      # GeLiFiSH builds without isolation
 pip install --no-build-isolation modules/GeLiFiSH/python
 pip install modules/InLiER modules/opt-key
 pip install -e .                                         # ".[viz]": the live viewer too
 ```
 
-GeLiFiSH and InLiER compile their C++ cores during `pip install` (`sudo apt install build-essential cmake libeigen3-dev`).
+GeLiFiSH and InLiER compile their C++ cores during `pip install` (`sudo apt install build-essential cmake libeigen3-dev python3-venv`).
 None of the three modules is on PyPI: install them from `modules/` before InLiERpp.
+
+Use a venv of its own, not the system Python (which Ubuntu marks externally managed) or a user install (`~/.local` is loaded by every system-Python process, ROS's included).
+The server (CoMMergepp) has its own copy of InLiER under the same package name, so it needs a separate env too: the last install into a shared env would replace the other's InLiER without a warning.
 
 The submodules are pinned: GeLiFiSH `iv27` (v1.0.0), InLiER `v1.2.0`, opt-key `v1.0.0`.
 
@@ -54,7 +58,8 @@ python -m inlierpp.viz --seq ~/data/helipr/Town3/Deskewed_LiDAR/Ouster --frames 
 
 `--poses` is `gt`, `fastlio` (HeLiPR's `<Seq>/fast_lio/<Sensor>_poses.npy`) or a `.npy` of one 4×4 pose per scan.
 The window opens paused on the first scan; press play.
-A live driver (e.g. Tok2Me's robot with live odometry) feeds `inlierpp.viz.Viewer.on_update` one scan at a time instead.
+Every setting is in the menu bar's menus; the panels sit in a fixed layout, in phi-SLAM's theme: "InLiER" (descriptor images, closures, each query's score against the threshold), "Uplink" (message sizes, field by field) and "GeLiFiSH" on the left, "MSA window" (the last window as a strip, the keyframes' totals and the last 1 km of their gaps against the bounds) and "Runtime and memory" (time per component against the scan period, per-scan history, memory held and resident over the run) along the bottom; "Layout" sizes them and the font, and a figure without room says so.
+A live driver (e.g. Tok2Me's robot with live odometry) feeds `inlierpp.viz.Viewer.on_update` one scan at a time instead, with the payloads it sends (`payloads=up.messages(pl, closures)`) for the "Uplink" panel.
 
 ## Tests
 

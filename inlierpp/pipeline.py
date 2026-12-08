@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from time import perf_counter
@@ -127,15 +127,20 @@ class Query:
     verified: List[Tuple[int, float, float]] = field(default_factory=list)
 
 
-def candidates(m: InLiER_Matcher, tokens: InLiER_Tokens, n: int, topv: int) -> List[Tuple[int, int]]:
+def candidates(m: InLiER_Matcher, tokens: InLiER_Tokens, n: int, topv: int,
+               timers: Optional[Timers] = None) -> List[Tuple[int, int]]:
     """``(database id, azimuth shift)`` of the best ``topv`` of the first ``n`` database entries
-    for ``tokens``: MINT shortlist, then BEAM.  What gets verified."""
+    for ``tokens``: MINT shortlist, then BEAM.  What gets verified.  ``timers`` times the two
+    stages as "inlier.mint" and "inlier.beam"."""
     if n == 0 or len(tokens) == 0:
         return []
-    sl = m.shortlist(tokens, max_db_index=n, verbose=False)
+    tm = timers if timers is not None else (lambda name: nullcontext())
+    with tm("inlier.mint"):
+        sl = m.shortlist(tokens, max_db_index=n, verbose=False)
     if not sl.ids:
         return []
-    beam = m.beam_score(tokens, sl.ids, verbose=False)
+    with tm("inlier.beam"):
+        beam = m.beam_score(tokens, sl.ids, verbose=False)
     return list(zip(beam.ids, beam.best_shifts))[:topv]
 
 
@@ -240,13 +245,14 @@ class Pipeline:
             kp, tokens, vec = build(p, S, ok, c.T_ws, c.T_ground, self.cfg.inlierpp.inlier.inlier)
         self.built.append(Built(c.k, c.s, c.T_ws, len(self.s) - 1, kp, tokens, vec))
         out: List[Closure] = []
-        with tm("msa"):
-            picked = self.msa.update(c.k, c.T_ws, vec, data=(kp, tokens, c.s, c.T_ws, c.plane, ids))
+        events, t0 = self.msa.rmip.optimization_events, perf_counter()
+        picked = self.msa.update(c.k, c.T_ws, vec, data=(kp, tokens, c.s, c.T_ws, c.plane, ids))
+        if self.msa.rmip.optimization_events != events:   # "msa" is the optimisations; adds stay in "pipeline"
+            tm.part("msa", perf_counter() - t0)
         for j, (kp_j, tok_j, s_j, T_j, plane_j, ids_j) in picked:
             found = self._query(j, kp_j, tok_j, s_j)
             out += found
-            with tm("closures.insert"):
-                self.matcher.add(j, tok_j)
+            self.matcher.add(j, tok_j)
             self._db_s.append(s_j)
             self.keyframes[j] = (kp_j, tok_j)
             self.T_ws[j] = T_j
@@ -261,11 +267,10 @@ class Pipeline:
         self.queries.append(q)
         out: List[Closure] = []
         tm = self.timers
-        with tm("closures.retrieval"):
-            found = candidates(self.matcher, tokens, n, self.cfg.inlierpp.inlier.verify_topv)
+        found = candidates(self.matcher, tokens, n, self.cfg.inlierpp.inlier.verify_topv, tm)
         for i, shift in found:
             db_kp, db_tok = self.keyframes[i]
-            with tm("closures.verify"):
+            with tm("inlier.verification"):
                 v = self.matcher.verify(tokens, kp, db_tok, db_kp, azimuth_shift=shift, verbose=False)
             r = float(v.keypoint_inlier_ratio) if v.success else 0.0
             if fit is None:
@@ -273,7 +278,7 @@ class Pipeline:
                 if v.success and r >= self.cfg.inlierpp.closures.threshold:
                     out.append(Closure(j, i, v.T_sensor, r))
                 continue
-            with tm("closures.refine"):
+            with tm("refine"):
                 T, f = refine(np.asarray(kp.p), np.asarray(db_kp.p), v.T_sensor) if v.success else (v.T_sensor, 0.0)
             q.verified.append((i, r, f))
             if f >= fit:
