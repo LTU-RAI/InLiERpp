@@ -1,6 +1,8 @@
 """Replays a HeLiPR stretch (FAST-LIO poses, <seq>/fast_lio/<Sensor>_poses.npy) through inlierpp_node, as clouds
 and TF, stops it with SIGINT, and checks its uplink stream byte for byte: the 4-byte key first, then every
-keyframe message, the ones its finish sent included.  With the workspace sourced and the venv active:
+keyframe message, the ones its finish sent included.  The node runs with every optional topic on and subscribed,
+so they are checked to arrive (GeLiFiSH's one per scan, a descriptor per keyframe) and shown not to change the
+stream.  With the workspace sourced and the venv active:
 
     OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 python3 replay_check.py \\
         <helipr>/Town1/Deskewed_LiDAR/Aeva 14800 15260 <config/inlierpp.yaml> Aeva a [rate_hz, 5]
@@ -30,9 +32,11 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from scipy.spatial.transform import Rotation
+from sensor_msgs.msg import Image, PointCloud2
 from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
 from std_msgs.msg import Header
 from tf2_ros import TransformBroadcaster
+from visualization_msgs.msg import MarkerArray
 
 import inlierpp
 from inlierpp_ros.node import STREAM, points_of, pose_of, stamp_of
@@ -72,16 +76,25 @@ print(f"references: {len(msgs)} scans, {len(ref)} keyframe messages ({len(ref) -
       f"{sum(map(len, ref))} B), {time.time() - t0:.0f} s; ROS round trip vs raw sequence: "
       f"{'identical' if ref == raw else 'DIFFERENT'}", flush=True)
 
+#: the per-scan optional topics and their types (descriptor: one per keyframe)
+VIZ = {"gelifish/scan": PointCloud2, "gelifish/keypoints": PointCloud2, "gelifish/keypoints_global": PointCloud2,
+       "gelifish/markers": MarkerArray, "gelifish/markers_global": MarkerArray, "descriptor": Image}
 exe = Path(get_package_prefix("inlierpp_ros")) / "lib" / "inlierpp_ros" / "inlierpp_node"
-proc = subprocess.Popen([str(exe), "--ros-args", "-p", f"cloud_topic:={TOPIC}", "-p", f"world_frame:={WORLD}",
+proc = subprocess.Popen([str(exe), "--ros-args", "-r", "__node:=inlierpp_replay_check", "-p", f"cloud_topic:={TOPIC}", "-p", f"world_frame:={WORLD}",
                          "-p", "input_reliable:=true", "-p", "tf_timeout:=0.5", "-p", f"robot:={robot}",
-                         "-p", f"config:={config}", "-p", f"sensor:={sensor}", "-p", "log_period:=0.0"])
+                         "-p", f"config:={config}", "-p", f"sensor:={sensor}", "-p", "log_period:=0.0", "-p", "viewer:=false",
+                         *[a for t in VIZ for a in ("-p", f"publish_{t.replace('/', '_')}:=true")]])
 rclpy.init()
 node = Node("replay_check")
 tfb = TransformBroadcaster(node)
 pub = node.create_publisher(type(msgs[0][1]), TOPIC, QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE))
 got = []
 node.create_subscription(UplinkMsg, f"/{robot}/inlierpp/uplink", lambda m: got.append(bytes(m.payload)), STREAM)
+seen = {t: [] for t in VIZ}
+for t, kind in VIZ.items():
+    size = (lambda m: len(m.markers)) if kind is MarkerArray else (lambda m: m.width * m.height)
+    node.create_subscription(kind, f"/{robot}/inlierpp/{t}", lambda m, t=t, size=size: seen[t].append(size(m)),
+                             QoSProfile(depth=50))
 ex = SingleThreadedExecutor()
 ex.add_node(node)
 th = threading.Thread(target=ex.spin)
@@ -107,7 +120,9 @@ rclpy.shutdown()
 stream = got[1:]
 print(f"node: exit {code}; first message {got[0].hex() if got else None} (key {key.hex()}); "
       f"{len(stream)} keyframe messages ({len(stream) - n_updates} after SIGINT, {sum(map(len, stream))} B)")
-same = got[:1] == [key] and stream == ref and code == 0
+print("viz: " + ", ".join(f"{t} {len(v)} msgs (last {v[-1] if v else 0} px/points/markers)" for t, v in seen.items()))
+viz_ok = all(len(seen[t]) == len(msgs) for t in VIZ if t != "descriptor") and len(seen["descriptor"]) == len(ref)
+same = got[:1] == [key] and stream == ref and code == 0 and viz_ok
 if stream != ref:
     bad = next((i for i, (a, b) in enumerate(zip(stream, ref)) if a != b), min(len(stream), len(ref)))
     print(f"first difference at keyframe message {bad}")

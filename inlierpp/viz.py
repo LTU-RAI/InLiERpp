@@ -396,6 +396,16 @@ class Viewer(_GelifishViewer):
         except OSError:
             pass
 
+    # -- a live driver's ---------------------------------------------------
+
+    def play(self) -> None:
+        """Play, from now on or out of a pause: a live driver's, whose stream must not wait on one."""
+        self._playing = True
+
+    def spin(self) -> bool:
+        """One frame between updates, so the window answers while no scan comes.  ``False`` once it is closed."""
+        return self._viewer.spin_once()
+
     # -- the stream hooks --------------------------------------------------
 
     def on_update(self, stamp: float, T_ws: np.ndarray, closures,

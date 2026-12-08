@@ -11,7 +11,21 @@
     # The gravity-aligned frame the scan's pose is looked up in (TF: world_frame <- the cloud's frame at its
     # stamp), e.g. FAST-LIO camera_init, GLIM odom / map.
     world_frame: camera_init
-    tf_timeout: 0.1            # s to wait for that transform; the scan is skipped without it
+    tf_timeout: 0.2            # s to wait for that transform; the scan is skipped without it
     input_reliable: false      # reliable input QoS: every scan of a reliable publisher (a bag); false (best
                                # effort) is what a sensor driver publishes
-    log_period: 5.0            # s between status lines; 0: none
+    log_period: 1.0            # s between status lines; 0: none
+    viewer: true               # InLiERpp's live viewer window; without a display the node runs without it
+    # Topics under <robot>/inlierpp/ besides the uplink (always on).  keyframes and closures are latched; the
+    # others are built only while something subscribes to them.
+    publish_keyframes: true                  # keyframes: every keyframe's pose so far (PoseArray)
+    publish_closures: true                   # closures: the robot's loop closures so far (MarkerArray lines)
+    publish_gelifish_scan: true             # gelifish/scan: the preprocessed scan, x y z ground moving
+    publish_gelifish_keypoints: true        # gelifish/keypoints: the persistent keypoints this scan observed
+    publish_gelifish_keypoints_global: true # gelifish/keypoints_global: every persistent keypoint so far
+    publish_gelifish_markers: true          # gelifish/markers: this scan's keypoints as covariance ellipsoids
+    publish_gelifish_markers_global: true   # gelifish/markers_global: the whole map's, one marker per keypoint
+                                             # built every scan: costly on a long run
+    publish_descriptor: true                # descriptor: each new keyframe's H / R / A images (Image, rgb8)
+    marker_sigma: 2.0                        # ellipsoid size, standard deviations
+    marker_covariance: support               # support (the points behind the latest detection) or position (Sigma_pos)
