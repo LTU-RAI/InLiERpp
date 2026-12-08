@@ -1,4 +1,4 @@
-"""The live viewer of one robot: ``python -m inlierpp.viz --seq <dir> --frames A-B --poses fastlio``.
+"""The live viewer of one robot: ``python -m inlierpp.viz --seq <dir> [--poses <file>] --frames A-B``.
 
 GeLiFiSH's viewer -- the rolling map, the scan with its ground and moving labels, every track,
 the ground plane -- with inlierpp on top:
@@ -9,8 +9,8 @@ the ground plane -- with inlierpp on top:
   rejects leaves the window and its triad goes with it; one it accepts stays as a keyframe;
 * one descriptor (the newest, or a keyframe picked in "Descriptor"): its pose triad, and InLiER's
   H / R / A images of its tokens;
-* given the ground truth beside other poses (``--poses fastlio``), its trajectory, moved onto the
-  run's first pose, to compare against;
+* given the ground truth beside other poses (a dataset's sequence run on ``--poses``), its
+  trajectory, moved onto the run's first pose, to compare against;
 * a scan or keypoints coloured "flat" take the viewer's own paint, picked in the "Display" menu.
 
 A fixed layout around the 3D view, in phi-SLAM's theme:
@@ -1320,42 +1320,39 @@ def _resident() -> Tuple[Optional[int], int]:
         return None, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
 
 
-def _poses(seq, source: str) -> np.ndarray:
-    """``(len(seq), 4, 4)`` sensor -> world poses: ``gt``, the sequence's own; ``fastlio``, FAST-LIO's
-    saved beside a raw HeLiPR sequence (``<Seq>/fast_lio/<Sensor>_poses.npy``); else a ``.npy`` file."""
-    if source == "gt":
-        return seq.poses
-    f = Path(seq.dir).parents[1] / "fast_lio" / f"{Path(seq.dir).name}_poses.npy" if source == "fastlio" \
-        else Path(source).expanduser()
-    T = np.load(f)
-    if T.shape != (len(seq), 4, 4):
-        raise ValueError(f"{f}: poses of shape {T.shape} for {len(seq)} scans")
-    return T
-
-
 def main(argv=None) -> None:
-    """One robot over ``--frames A-B`` (B inclusive, open end allowed) of a SemanticKITTI-layout
-    sequence or a raw HeLiPR ``<Seq>/Deskewed_LiDAR/<Sensor>``, drawn as it runs.  The poses start
-    at the first scan's, as a robot's odometry does."""
-    from gelifish.io import Sequence
+    """One robot over ``--frames A-B`` (B inclusive, open end allowed), drawn as it runs: any folder
+    of scans with ``--poses``, or a dataset's sequence (SemanticKITTI layout, a HeLiPR
+    ``<Seq>/Deskewed_LiDAR/<Sensor>``) on its ground truth or ``--poses``
+    (:func:`gelifish.io.read_pose_file`).  The poses start at the first scan's, as a robot's odometry
+    does."""
+    from gelifish.io import Sequence, read_pose_file
 
     ap = argparse.ArgumentParser(description="inlierpp live viewer: one robot")
     ap.add_argument("--seq", type=Path, required=True,
-                    help="sequence directory (velodyne/, poses.txt), or HeLiPR <Seq>/Deskewed_LiDAR/<Sensor>")
+                    help="folder of .bin scans (float32 x y z i, in the numeric order of their names); or a "
+                         "dataset's: SemanticKITTI layout (velodyne/, poses.txt) or HeLiPR <Seq>/Deskewed_LiDAR/<Sensor>")
+    ap.add_argument("--poses", type=Path, default=None,
+                    help="poses file, sensor -> world, taken as they are: .npy of (n, 4, 4) or text rows of 12 "
+                         "(KITTI 3x4), one per scan; or text rows of 8 (TUM t x y z qx qy qz qw; t in s or ns), "
+                         "nearest in time.  Default: the dataset's ground truth; needed where there is none.  "
+                         "Given beside a ground truth, that is drawn too")
     ap.add_argument("--frames", default="0-", help="A-B, e.g. 0-1700 or 1500-")
-    ap.add_argument("--poses", default="fastlio",
-                    help="gt | fastlio (HeLiPR: <Seq>/fast_lio/<Sensor>_poses.npy) | a .npy of (n, 4, 4), one per scan")
     ap.add_argument("--config", type=Path, default=None, help="YAML (inlierpp, uplink sections; default: every default)")
+    ap.add_argument("--sensor", default=None,
+                    help="the config's sensors.<name> overrides to use (default: the scan folder's name, e.g. Ouster)")
     ap.add_argument("--sigma", type=float, default=None,
                     help="track covariance ellipsoids at this many standard deviations")
     a = ap.parse_args(argv)
     lo, _, hi = a.frames.partition("-")
     lo = int(lo or 0)
     seq = Sequence(a.seq)
-    pl = Pipeline(load(a.config, sensor=Path(seq.dir).name))
+    if a.poses is None and not seq.has_gt:
+        ap.error(f"{a.seq}: no ground truth here; give the poses (--poses)")
+    gt = None if a.poses is None else seq.poses   # the ground truth (None if none), drawn beside other poses
+    T = seq.poses if a.poses is None else read_pose_file(a.poses, seq.stamps)
+    pl = Pipeline(load(a.config, sensor=a.sensor or Path(seq.dir).name))
     up = Uplink(pl.cfg)                       # its payloads are only measured here, not sent
-    T = _poses(seq, a.poses)
-    gt = seq.poses if a.poses != "gt" and getattr(seq, "has_gt", True) else None   # drawn beside other poses
     seq.poses = np.linalg.inv(T[lo]) @ T
     v = Viewer(pl, sigma=a.sigma, title=f"inlierpp -- {Path(seq.dir).name} {a.frames}")
     for k, P, T_ws, stamp, _lab in seq.frames(lo, int(hi) + 1 if hi else None):
