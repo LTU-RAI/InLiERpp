@@ -12,7 +12,7 @@ The server (CoMMerge++) and the system that runs robots and server together (Tok
 ## Install
 
 ```bash
-git clone --recursive https://github.com/nstathou/InLiERpp && cd InLiERpp
+git clone --recursive https://github.com/LTU-RAI/InLiERpp && cd InLiERpp
 python3 -m venv .venv && . .venv/bin/activate           # every command below, and every run, in it
 pip install scikit-build-core pybind11 cmake ninja      # GeLiFiSH builds without isolation
 pip install --no-build-isolation modules/GeLiFiSH/python

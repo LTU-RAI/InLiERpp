@@ -23,7 +23,7 @@ viz = ["pyridescence"]
 test = ["pytest"]
 
 [project.urls]
-Homepage = "https://github.com/nstathou/InLiERpp"
+Homepage = "https://github.com/LTU-RAI/InLiERpp"
 
 [tool.setuptools.packages.find]
 include = ["inlierpp", "inlierpp.*"]
