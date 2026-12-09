@@ -1,15 +1,44 @@
-# InLiER++
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/logo_dark.svg">
+  <img src="figures/logo_light.svg" alt="InLiER++: one robot's front-end: keypoints, keyframes, loop closures">
+</picture>
+
+### GeLiFiSH keypoints, MSA keyframes and InLiER loop closures on one robot
+
+![Python](https://img.shields.io/badge/Python-00599C?logo=python&logoColor=ffdd54)
+![ROS 2](https://img.shields.io/badge/ROS_2-Jazzy-22314E?logo=ros&logoColor=white)
+![Learning-free](https://img.shields.io/badge/Learning--free-55A868)
+[![GeLiFiSH](https://img.shields.io/badge/GeLiFiSH-keypoints-DA8BC3)](https://github.com/LTU-RAI/GeLiFiSH)
+[![opt-key](https://img.shields.io/badge/opt--key-keyframes-DD8452)](https://github.com/LTU-RAI/opt-key)
+[![InLiER](https://img.shields.io/badge/InLiER-loop_closures-4C72B0)](https://github.com/LTU-RAI/InLiER)
+[![MIT License](https://img.shields.io/badge/License-MIT-green.svg)](https://choosealicense.com/licenses/mit/)
+![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black)
+
+</div>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/pipeline_dark.svg">
+    <img src="figures/pipeline_light.svg" alt="Scans from heterogeneous LiDARs go into GeLiFiSH, its keypoints into opt-key, its keyframes into InLiER, whose MINT also scores opt-key's redundancy. Out come intra-robot loop closures and a compact incremental uplink for inter-robot loop closures on the server" width="90%">
+  </picture>
+</p>
+
+## 💡 Introduction
 
 One robot's front-end. Registered scans go in. Keyframes, loop closures and uplink payloads for the server come out.
 
-- [GeLiFiSH](https://github.com/LTU-RAI/GeLiFiSH) tracks persistent keypoints over a rolling map.
-- [opt-key](https://github.com/LTU-RAI/opt-key) (MSA) decides which candidates become keyframes. Its redundancy term scores candidates with InLiER's MINT.
-- [InLiER](https://github.com/LTU-RAI/InLiER) tokenises each keyframe's tracks, then retrieves and verifies the robot's own loop closures.
+- [**GeLiFiSH**](https://github.com/LTU-RAI/GeLiFiSH) tracks persistent keypoints over a rolling map.
+- [**opt-key**](https://github.com/LTU-RAI/opt-key) (MSA) decides which candidates become keyframes. Its redundancy term scores candidates with InLiER's MINT.
+- [**InLiER**](https://github.com/LTU-RAI/InLiER) tokenizes each keyframe's tracks, then retrieves and verifies the robot's own loop closures.
 - `inlierpp.Uplink` turns each new keyframe into one `bytes` payload ([PROTOCOL.md](PROTOCOL.md)).
 
-The server (CoMMerge++) and the system that runs robots and server together (Tok2Me) live in their own repos.
+The server ([CoMMerge++](https://github.com/sparolab/Commerge/tree/main/python/commergepp)) and the system that runs robots and server together ([Tok2Me](https://github.com/LTU-RAI/Tok2Me)) live in their own repos.
 
-## Install
+## 🚀 Quickstart
+
+Python ≥ 3.10, a C++17 compiler, CMake and Eigen (`sudo apt install build-essential cmake libeigen3-dev python3-venv`): GeLiFiSH and InLiER compile their C++ cores during `pip install`. None of the three modules is on PyPI, so they install from `modules/`, before InLiER++.
 
 ```bash
 git clone --recursive https://github.com/LTU-RAI/InLiERpp && cd InLiERpp
@@ -18,17 +47,14 @@ pip install scikit-build-core pybind11 cmake ninja      # GeLiFiSH builds withou
 pip install --no-build-isolation modules/GeLiFiSH/python
 pip install modules/InLiER modules/opt-key
 pip install -e .                                         # ".[viz]": the live viewer too
+
+python3 -c "import inlierpp; print(inlierpp.__version__)"
+# 0.1.0
 ```
 
-GeLiFiSH and InLiER compile their C++ cores during `pip install` (`sudo apt install build-essential cmake libeigen3-dev python3-venv`).
-None of the three modules is on PyPI: install them from `modules/` before InLiERpp.
+Why it needs a venv of its own, and which module versions it pins, is in [Installation](docs/installation.md).
 
-Use a venv of its own, not the system Python (which Ubuntu marks externally managed) or a user install (`~/.local` is loaded by every system-Python process, ROS's included).
-The server (CoMMergepp) has its own copy of InLiER under the same package name, so it needs a separate env too: the last install into a shared env would replace the other's InLiER without a warning.
-
-The submodules are pinned: GeLiFiSH `v1.0.1`, InLiER `v1.2.0`, opt-key `v1.0.0`.
-
-## Use
+### As a library
 
 ```python
 import inlierpp
@@ -45,28 +71,20 @@ for payload in up.messages(pl, closures):
     send(payload)
 ```
 
-`config/inlierpp.yaml` lists every key with its default. On ROS 2, the node in `ros/` runs this same loop ([ROS 2](#ros-2)).
+`config/inlierpp.yaml` lists every key with its default.
 
-## Viewer
+## 🕹️ Run
 
-One robot over a recorded sequence, drawn as it runs: GeLiFiSH's map, scan and tracks, with the keyframes, closures, MSA's window and the descriptor images on top.
+On a recorded sequence, with the live viewer:
 
 ```bash
 pip install -e ".[viz]"
-python -m inlierpp.viz --seq ~/data/helipr/Town3/Deskewed_LiDAR/Ouster --poses ~/data/helipr/Town3/fast_lio/Ouster_poses.npy --frames 0- --config config/inlierpp.yaml
 python -m inlierpp.viz --seq <folder of .bin scans> --poses <poses file> --config config/inlierpp.yaml
 ```
 
-`--seq` is any folder of `.bin` scans (float32 x y z i) with its poses in `--poses`: a `.npy` of one 4×4 pose per scan, text rows of 12 (KITTI 3x4), one per scan, or text rows of 8 (TUM `t x y z qx qy qz qw`), nearest in time. A dataset's sequence (SemanticKITTI layout, HeLiPR session) runs on its ground truth unless `--poses` gives others; then its ground truth is drawn beside them. `--sensor` picks the config's per-sensor overrides (default: the scan folder's name).
-The window opens paused on the first scan; press play.
-Every setting is in the menu bar's menus; the panels sit in a fixed layout, in phi-SLAM's theme: "InLiER" (descriptor images, closures, each query's score against the threshold), "Uplink" (message sizes, field by field) and "GeLiFiSH" on the left, "MSA window" (the last window as a strip, the keyframes' totals and the last 1 km of their gaps against the bounds) and "Runtime and memory" (time per component against the scan period, per-scan history, memory held and resident over the run) along the bottom; "Layout" sizes them and the font, and a figure without room says so.
-A live driver (e.g. Tok2Me's robot with live odometry) feeds `inlierpp.viz.Viewer.on_update` one scan at a time instead, with the payloads it sends (`payloads=up.messages(pl, closures)`) for the "Uplink" panel.
+`--seq` is any folder of `.bin` scans, with one pose per scan in `--poses`. The poses formats, the panels and feeding the viewer live are in [Viewer](docs/viewer.md).
 
-## ROS 2
-
-`ros/` holds two ROS 2 (Jazzy) packages: `inlierpp_msgs` (the `Uplink` message) and `inlierpp_ros` (the node).
-The repository goes in a workspace's `src/` as it is: colcon finds only these two (`modules/` carries `COLCON_IGNORE`).
-Build them without the venv active, then run with the venv active, since the node imports `inlierpp` from it:
+On ROS 2 (Jazzy), the node in `ros/` runs the same loop on a registered point cloud. Build without the venv, run with it:
 
 ```bash
 cd ~/ros2_ws && source /opt/ros/jazzy/setup.bash
@@ -76,32 +94,61 @@ ros2 launch inlierpp_ros inlierpp.launch.py config:=$PWD/src/InLiERpp/config/inl
     cloud_topic:=/cloud_registered_body world_frame:=camera_init [rviz:=true] [use_sim_time:=true]
 ```
 
-The node opens InLiERpp's live viewer by default (`inlierpp.viz`, as `python -m inlierpp.viz` draws a recorded run), on its own pipeline. `viewer:=false` runs it without, as on a robot. Without a display it runs without the viewer anyway, and closing the window leaves the node running. It is live: no pause, step or fps cap, so it never holds the pipeline.
+Its topics, settings and shutdown are in [ROS 2](ros/README.md).
 
-`rviz:=true` also opens RViz, with `ros/inlierpp_ros/rviz/inlierpp.rviz`.
+## 📚 Documentation
 
-- **Input**: a deskewed PointCloud2 in the sensor's frame, with its pose from TF (`world_frame` ← the cloud's frame at its stamp), as for GeLiFiSH's node. Examples are FAST-LIO's `/cloud_registered_body` with `camera_init`, or GLIM's deskewed points. A scan without a pose is skipped.
-- **Settings**: the pipeline's settings come from InLiERpp's own YAML (`config`, plus `sensor` for its per-sensor overrides), not from ROS parameters. The node's own parameters (topic, frame, QoS) are in `ros/inlierpp_ros/config/inlierpp_ros.yaml`.
-- **Robot name**: `inlierpp.robot` in the YAML, or the `robot` argument, names the robot. Its topics go under `<robot>/inlierpp/`, relative to the node's namespace. It is not part of the uplink or its key.
+| guide | what's in it |
+|---|---|
+| [Installation](docs/installation.md) | prerequisites, why a venv of its own, the pinned modules, the tests |
+| [Viewer](docs/viewer.md) | running a recorded sequence, the poses formats, the panels, feeding it live |
+| [ROS 2](ros/README.md) | the two packages, the node's input, settings and topics, shutdown, the replay check |
+| [Uplink protocol](PROTOCOL.md) | the stream key and the keyframe messages, byte by byte |
 
-| topic | type | content |
-|---|---|---|
-| `<robot>/inlierpp/uplink` | `inlierpp_msgs/Uplink` | the stream ([PROTOCOL.md](PROTOCOL.md)), one `payload` per message, in order: the stream key (4 bytes, `u4`), then one keyframe message per new keyframe (never under 39 bytes, so a 4-byte message is always a key, and a restarted node starts a new stream). Reliable, transient local, keep all: a reader that starts late gets the whole stream. ROS adds 8 bytes per message (CDR header, array length) |
-| `<robot>/inlierpp/keyframes` | `geometry_msgs/PoseArray` | every keyframe's pose so far |
-| `<robot>/inlierpp/closures` | `visualization_msgs/MarkerArray` | the robot's loop closures so far, as lines between their keyframes |
-| `<robot>/inlierpp/gelifish/scan` | `sensor_msgs/PointCloud2` | the preprocessed scan, `x y z ground moving`, in the input's frame |
-| `<robot>/inlierpp/gelifish/keypoints` | `sensor_msgs/PointCloud2` | the persistent keypoints this scan observed, `x y z id logodds shape_ok`, in `world_frame` |
-| `<robot>/inlierpp/gelifish/keypoints_global` | `sensor_msgs/PointCloud2` | every persistent keypoint so far, the same fields |
-| `<robot>/inlierpp/gelifish/markers`, `.../markers_global` | `visualization_msgs/MarkerArray` | those keypoints' covariance ellipsoids (`marker_covariance`: `support` or `position`, at `marker_sigma` standard deviations), coloured by shape class as GeLiFiSH draws them: linear cyan, planar green, scatter orange |
-| `<robot>/inlierpp/descriptor` | `sensor_msgs/Image` | each new keyframe's InLiER descriptor, its H histogram, R MINT row and A BEAM elevation stacked (rgb8), as the viewer draws them |
+## 🙏 Acknowledgements
 
-Every topic but the uplink has its own switch, `publish_<topic>` with `/` as `_` (e.g. `publish_gelifish_markers:=true`), in the params file or as a launch argument. `keyframes` and `closures` are on by default and latched. The rest are off, and each is built only while something subscribes to it. `markers_global` builds one marker per keypoint of the map every scan, in Python: on HeLiPR it roughly doubles the time per scan once the map holds a few thousand keypoints.
+Built on [**GeLiFiSH**](https://github.com/LTU-RAI/GeLiFiSH), [**opt-key**](https://github.com/LTU-RAI/opt-key) and [**InLiER**](https://github.com/LTU-RAI/InLiER). The live viewer uses [**Iridescence**](https://github.com/koide3/iridescence), through its [`pyridescence`](https://pypi.org/project/pyridescence/) bindings.
 
-On SIGINT (Ctrl+C) or SIGTERM the node finishes at the next scan boundary: it builds the candidates still queued (`Pipeline.finish`), sends their keyframes, and waits up to 3 s for every reader to acknowledge the stream before it exits.
-`ros/inlierpp_ros/test/replay_check.py` replays a HeLiPR stretch through the node, stops it, and checks its whole stream against the offline pipeline byte for byte (key, keyframe messages, and finish's).
+Thanks to [**Hogyun Kim**](https://github.com/hogyun2) for the fruitful discussions on localization and mapping, and on communication-efficient heterogeneous map merging, and to the whole [**SPARO Lab**](https://sparolab.github.io/) for hosting my research visit.
 
-## Tests
+## 📝 Citation
 
-```bash
-pip install -e ".[test]" && pytest tests
+InLiER++ has no paper of its own. If you use it, please consider citing the works it builds on:
+
+```bibtex
+@article{stathoulopoulos2026inlier,
+  author={Stathoulopoulos, Nikolaos and Nikolakopoulos, George},
+  journal={IEEE Robotics and Automation Letters},
+  title={{InLiER: Learning-Free Heterogeneous LiDAR Place Recognition via Intermediate Mixed-Radix Structural Keypoint Tokenization}},
+  year={2026},
+  volume={11},
+  number={10},
+  pages={11275-11282},
+  doi={10.1109/LRA.2026.3723737}
+}
 ```
+```bibtex
+@article{stathoulopoulos2026gelifish,
+  author={Stathoulopoulos, Nikolaos and Nikolakopoulos, George},
+  title={{GeLiFiSH: Recursive LiDAR Keypoint Estimation with Ground and Moving Object Segmentation}},
+  journal={arXiv preprint arXiv:2611.30402},
+  year={2026}
+}
+```
+```bibtex
+@article{stathoulopoulos2025msa,
+  author={Stathoulopoulos, Nikolaos and Kanellakis, Christoforos and Nikolakopoulos, George},
+  journal={IEEE Robotics and Automation Letters},
+  title={{A Minimal Subset Approach for Informed Keyframe Sampling in Large-Scale SLAM}},
+  year={2026},
+  volume={11},
+  number={1},
+  pages={738-745},
+  doi={10.1109/LRA.2025.3636035}
+}
+```
+
+## 📬 Contact
+
+Questions or issues: [niksta@ltu.se](mailto:niksta@ltu.se) or open an issue
+[here](https://github.com/LTU-RAI/InLiERpp/issues).
