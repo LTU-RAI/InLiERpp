@@ -5,7 +5,7 @@
   <img src="figures/logo_light.svg" alt="InLiER++: one robot's front-end: keypoints, keyframes, loop closures">
 </picture>
 
-### GeLiFiSH keypoints, MSA keyframes and InLiER loop closures on one robot
+### GeLiFiSH keypoints, MSA keyframes and InLiER intra-loop closures, per-robot for multi-robot systems!
 
 ![Python](https://img.shields.io/badge/Python-00599C?logo=python&logoColor=ffdd54)
 ![ROS 2](https://img.shields.io/badge/ROS_2-Jazzy-22314E?logo=ros&logoColor=white)

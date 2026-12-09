@@ -43,6 +43,11 @@ inlierpp:             # each robot
                       # `inlier run --threshold` (whose docs use 0.35); set it per deployment
     fit: null         # set: a closure is a verified match whose refine fit (inlierpp.register) reaches
                       # this instead, posed by it
+    gate: false       # true: a keyframe is matched only against keyframes within 20 m (xy) and 5 m (z) of it
+                      # in the robot's own odometry, both growing by 1 % of the trajectory between the two
+                      # (drift); the best inlier.shortlist.topk of them by MINT go to BEAM (shortlist.topk_pct
+                      # is not used); with none that near, no query.  Skips most verifications while
+                      # exploring (inlierpp.pipeline.GATE_XY) | false: against every keyframe past exclude
 
 uplink:               # what each robot sends the server per keyframe (PROTOCOL.md): its tokens, their
                       # residuals, its pose and ground plane, and its own closures

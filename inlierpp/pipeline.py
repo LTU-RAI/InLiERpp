@@ -19,8 +19,10 @@ Per scan ``k`` (:meth:`Pipeline.update`):
    (l1 intersection).
 5. Each new keyframe queries the database -- the keyframes at least ``exclude`` metres of
    trajectory behind it, which share no tracks with it -- through MINT, BEAM and verification, then
-   joins it.  Every verified match scoring at least ``threshold`` (keypoint inlier ratio) is a loop
-   closure, the rule of ``inlier run --threshold`` -- or, with ``fit`` set, every one whose
+   joins it.  With ``gate`` set, only the keyframes near it in the robot's own odometry are
+   candidates (:data:`GATE_XY`), the best ``shortlist.topk`` of them by MINT go on to BEAM, and with
+   none near it the query is skipped.  Every verified match scoring at least ``threshold``
+   (keypoint inlier ratio) is a loop closure, the rule of ``inlier run --threshold`` -- or, with ``fit`` set, every one whose
    :func:`inlierpp.register.refine` fit reaches it, posed by the refinement.  No back end yet: keyframes keep their given
    poses (:attr:`Pipeline.T_ws`).
 
@@ -50,11 +52,19 @@ from inlierpp.descriptor import build, ground_transform
 from inlierpp.keyframes import KeyframeSampler
 from inlierpp.register import refine
 
-__all__ = ["Built", "Closure", "Pipeline", "Query", "STILL", "Timers", "candidates"]
+__all__ = ["Built", "Closure", "GATE_GROWTH", "GATE_XY", "GATE_Z", "Pipeline", "Query", "STILL", "Timers",
+           "candidates"]
 
 #: m: a scan moving less than this since the last one is standing still -- RMIP's own threshold
 #: for "the same pose" (it drops such candidates from its window).
 STILL = 0.01
+
+#: inlierpp.closures.gate: a keyframe is a candidate only within GATE_XY m (xy) and GATE_Z m (z) of the
+#: query, both growing by GATE_GROWTH m per metre of trajectory between the two (odometry drifts with the
+#: loop's length).  Generous: FAST-LIO on HeLiPR Town3 (8.9 km, released GT) was off at true revisits by
+#: at most 2.1 m in xy (0.11 % of the loop) and 10.2 m in z (0.33 %).  The xy base is place recognition's
+#: reach, beyond drift (inlierpp.register.refine searches +-12 m).
+GATE_XY, GATE_Z, GATE_GROWTH = 20.0, 5.0, 0.01
 
 
 class Timers:
@@ -128,19 +138,25 @@ class Query:
 
 
 def candidates(m: InLiER_Matcher, tokens: InLiER_Tokens, n: int, topv: int,
-               timers: Optional[Timers] = None) -> List[Tuple[int, int]]:
+               timers: Optional[Timers] = None, near: Optional[set] = None, topk: int = 100
+               ) -> List[Tuple[int, int]]:
     """``(database id, azimuth shift)`` of the best ``topv`` of the first ``n`` database entries
-    for ``tokens``: MINT shortlist, then BEAM.  What gets verified.  ``timers`` times the two
-    stages as "inlier.mint" and "inlier.beam"."""
-    if n == 0 or len(tokens) == 0:
+    for ``tokens``: MINT shortlist, then BEAM.  What gets verified.  ``near``: only these database
+    ids (``inlierpp.closures.gate``): MINT scores only them, and its best ``topk`` go to BEAM, in
+    place of InLiER's shortlist size (a share of the database, which the gate already bounds).
+    ``timers`` times the two stages as "inlier.mint" and "inlier.beam"."""
+    if n == 0 or len(tokens) == 0 or (near is not None and not near):
         return []
     tm = timers if timers is not None else (lambda name: nullcontext())
     with tm("inlier.mint"):
-        sl = m.shortlist(tokens, max_db_index=n, verbose=False)
-    if not sl.ids:
+        if near is None:
+            ids = m.shortlist(tokens, max_db_index=n, verbose=False).ids
+        else:
+            ids = m.shortlist(tokens, topk=topk, max_db_index=n, ids=near, verbose=False).ids
+    if not ids:
         return []
     with tm("inlier.beam"):
-        beam = m.beam_score(tokens, sl.ids, verbose=False)
+        beam = m.beam_score(tokens, ids, verbose=False)
     return list(zip(beam.ids, beam.best_shifts))[:topv]
 
 
@@ -171,6 +187,8 @@ class Pipeline:
         self.planes: Dict[int, np.ndarray] = {}       # keyframe -> GS's plane (gz, gx, gy), what T_ground is of
         self.ids: Dict[int, np.ndarray] = {}          # keyframe -> its tracks' GeLiFiSH ids, keyframes[j]'s order
         self._db_s: List[float] = []                  # arc length per keyframe, insertion order
+        self._db_t = np.zeros((0, 3))                 # and position, world frame
+        self._db_k = np.zeros(0, dtype=np.int64)      # and id
         self._queue: deque = deque()
         self._t_prev: Optional[np.ndarray] = None
         self._t_cand: Optional[np.ndarray] = None     # the last candidate's position
@@ -250,24 +268,35 @@ class Pipeline:
         if self.msa.rmip.optimization_events != events:   # "msa" is the optimisations; adds stay in "pipeline"
             tm.part("msa", perf_counter() - t0)
         for j, (kp_j, tok_j, s_j, T_j, plane_j, ids_j) in picked:
-            found = self._query(j, kp_j, tok_j, s_j)
+            found = self._query(j, kp_j, tok_j, s_j, T_j[:3, 3])
             out += found
             self.matcher.add(j, tok_j)
             self._db_s.append(s_j)
+            self._db_t = np.vstack([self._db_t, T_j[:3, 3]])
+            self._db_k = np.append(self._db_k, j)
             self.keyframes[j] = (kp_j, tok_j)
             self.T_ws[j] = T_j
             self.planes[j] = plane_j
             self.ids[j] = ids_j
         return out
 
-    def _query(self, j: int, kp: InLiER_Keypoints, tokens: InLiER_Tokens, s: float) -> List[Closure]:
-        n = bisect_right(self._db_s, s - self.cfg.inlierpp.closures.exclude)
-        fit = self.cfg.inlierpp.closures.fit
+    def _query(self, j: int, kp: InLiER_Keypoints, tokens: InLiER_Tokens, s: float, t: np.ndarray
+               ) -> List[Closure]:
+        cc = self.cfg.inlierpp.closures
+        n = bisect_right(self._db_s, s - cc.exclude)
+        fit = cc.fit
         q = Query(j)
         self.queries.append(q)
         out: List[Closure] = []
         tm = self.timers
-        found = candidates(self.matcher, tokens, n, self.cfg.inlierpp.inlier.verify_topv, tm)
+        near = None
+        if cc.gate:                                     # keyframes within the gate, grown by the loop's length
+            grow = GATE_GROWTH * (s - np.asarray(self._db_s[:n]))
+            d = self._db_t[:n] - t
+            ok = (np.hypot(d[:, 0], d[:, 1]) <= GATE_XY + grow) & (np.abs(d[:, 2]) <= GATE_Z + grow)
+            near = set(self._db_k[:n][ok].tolist())
+        ic = self.cfg.inlierpp.inlier
+        found = candidates(self.matcher, tokens, n, ic.verify_topv, tm, near, ic.shortlist.topk)
         for i, shift in found:
             db_kp, db_tok = self.keyframes[i]
             with tm("inlier.verification"):

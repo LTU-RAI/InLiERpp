@@ -72,6 +72,8 @@ class ClosuresConfig:
     threshold: float = 0.4              # keypoint inlier ratio a closure reaches
     fit: Optional[float] = None         # set: a closure is a candidate whose refine fit reaches this
                                         # (inlierpp.register), posed by it; None: InLiER's ratio, threshold
+    gate: bool = False                  # true: matched only against keyframes near it in the odometry,
+                                        # the gate growing with the loop's length (inlierpp.pipeline.GATE_XY)
 
 
 @dataclass
@@ -127,6 +129,8 @@ def load(path: Optional[Path | str] = None, sensor: Optional[str] = None) -> Con
     desc = DescriptorConfig(**sub("descriptor"))
     clo = ClosuresConfig(**sub("closures"))
     up = UplinkConfig(**data["uplink"])
+    if not isinstance(clo.gate, bool):
+        raise ValueError(f"{where}: inlierpp.closures.gate is true or false")
     if not 0 <= up.residual_bits <= 8:
         raise ValueError(f"{where}: uplink.residual_bits is 0-8")
     robot = data["inlierpp"].get("robot") or ""
