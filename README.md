@@ -49,7 +49,7 @@ pip install modules/InLiER modules/opt-key
 pip install -e .                                         # ".[viz]": the live viewer too
 
 python3 -c "import inlierpp; print(inlierpp.__version__)"
-# 0.1.0
+# 0.2.0
 ```
 
 Why it needs a venv of its own, and which module versions it pins, is in [Installation](docs/installation.md).
