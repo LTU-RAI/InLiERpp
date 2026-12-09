@@ -16,7 +16,9 @@ Per scan ``k`` (:meth:`Pipeline.update`):
    releases them in order.
 4. MSA takes the descriptor -- its compact MINT histogram -- and accepts a subset of its window of
    candidates as keyframes, its redundancy term scoring consecutive candidates with InLiER's MINT
-   (l1 intersection).
+   (l1 intersection).  Steps 4 and 5 run in a process of their own, the back end (:class:`_Backend`), so an
+   optimisation or a query never holds up the scans: ``update`` hands it the candidate and returns what it has
+   finished since -- the same keyframes, queries and closures, in the same order, a few scans later.
 5. Each new keyframe queries the database -- the keyframes at least ``exclude`` metres of
    trajectory behind it, which share no tracks with it -- through MINT, BEAM and verification, then
    joins it.  With ``gate`` set, only the keyframes near it in the robot's own odometry are
@@ -26,20 +28,29 @@ Per scan ``k`` (:meth:`Pipeline.update`):
    :func:`inlierpp.register.refine` fit reaches it, posed by the refinement.  No back end yet: keyframes keep their given
    poses (:attr:`Pipeline.T_ws`).
 
-:meth:`Pipeline.finish` builds the candidates still queued at the end of the sequence.  The
-candidates of MSA's last, unfilled window never become keyframes.
+:meth:`Pipeline.finish` builds the candidates still queued at the end of the sequence, waits for the back end to
+finish them all, and stops it.  The candidates of MSA's last, unfilled window never become keyframes.
 
 For a viewer, :attr:`Pipeline.report` keeps GeLiFiSH's report of the last scan,
 :attr:`Pipeline.built` the descriptors (:class:`Built`) the last ``update`` / ``finish`` built and
-:attr:`Pipeline.queries` the place-recognition queries (:class:`Query`) it ran.
+:attr:`Pipeline.queries` the place-recognition queries (:class:`Query`) whose results it took; :attr:`Pipeline.msa`
+what the back end's MSA last reported (:class:`MsaView`) and :attr:`Pipeline.backend_timers` its time per
+component.
 """
 from __future__ import annotations
 
+import os
+import queue
+import subprocess
+import sys
+import threading
+import traceback
 from bisect import bisect_left, bisect_right
 from collections import deque
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import partial
+from multiprocessing.connection import Connection
 from time import perf_counter
 from typing import Dict, List, Optional, Tuple
 
@@ -49,11 +60,11 @@ from inlier import InLiER_Keypoints, InLiER_Matcher, InLiER_Tokens, mint_l1
 
 from inlierpp import config as _config
 from inlierpp.descriptor import build, ground_transform
-from inlierpp.keyframes import KeyframeSampler
+from inlierpp.keyframes import KeyframeSampler, Window
 from inlierpp.register import refine
 
-__all__ = ["Built", "Closure", "GATE_GROWTH", "GATE_XY", "GATE_Z", "Pipeline", "Query", "STILL", "Timers",
-           "candidates"]
+__all__ = ["BACKEND_NICE", "Built", "Closure", "GATE_GROWTH", "GATE_XY", "GATE_Z", "MsaView", "Pipeline", "Query",
+           "STILL", "Timers", "candidates"]
 
 #: m: a scan moving less than this since the last one is standing still -- RMIP's own threshold
 #: for "the same pose" (it drops such candidates from its window).
@@ -65,6 +76,14 @@ STILL = 0.01
 #: at most 2.1 m in xy (0.11 % of the loop) and 10.2 m in z (0.33 %).  The xy base is place recognition's
 #: reach, beyond drift (inlierpp.register.refine searches +-12 m).
 GATE_XY, GATE_Z, GATE_GROWTH = 20.0, 5.0, 0.01
+
+#: The back end's niceness over the scan loop's: on a busy or single core, GeLiFiSH's 10 Hz goes first and the back
+#: end catches up between scans.
+BACKEND_NICE = 5
+#: BACKEND_CORES: the back end keeps to the upper half of the cores the process may use, and its OpenMP threads wait
+#: passively (unless OMP_WAIT_POLICY is set): GeLiFiSH's threads always find free cores.  Its thread count stays
+#: the process's -- InLiER's verification sums over its threads, so another count could change a result.  On HeLiPR
+#: Town3 (scans 0-6000, 20 cores, 8 threads) this took the scan loop's p99 from 254 to 47 ms, the output unchanged.
 
 
 class Timers:
@@ -175,11 +194,33 @@ class Pipeline:
 
     def __init__(self, cfg: Optional[_config.Config] = None) -> None:
         self.cfg = cfg = cfg if cfg is not None else _config.load()
-        ic = cfg.inlierpp.inlier
         self.gf = Gelifish(cfg.inlierpp.gelifish)
-        # MSA's redundancy scored with InLiER's MINT (l1 intersection) on the compact histograms
-        self.msa = KeyframeSampler(cfg.inlierpp.msa, similarity=partial(mint_l1, eps=ic.shortlist.eps))
-        self.matcher = InLiER_Matcher(ic.inlier, ic.shortlist, ic.beam, verify_config=ic.verify)
+        # MSA and the keyframe database: the back end, a fresh interpreter (not a fork: this process runs threads;
+        # not multiprocessing's spawn: it re-runs the driver's script) on two pipes
+        down, up = os.pipe(), os.pipe()                 # (read, write): to it, from it
+        self._worker = subprocess.Popen(
+            [sys.executable, "-c", f"from inlierpp.pipeline import _serve; _serve({down[0]}, {up[1]})"],
+            pass_fds=(down[0], up[1]), stdin=subprocess.DEVNULL,
+            env=dict(os.environ, OMP_WAIT_POLICY=os.environ.get("OMP_WAIT_POLICY", "passive")))   # BACKEND_CORES
+        os.close(down[0])
+        os.close(up[1])
+        # Two threads move the messages, one each way: a candidate is bigger than a pipe holds, so a send straight
+        # from the scan loop would wait for the back end to finish what it is doing and read.
+        self._outbox: queue.SimpleQueue = queue.SimpleQueue()
+        self._results: queue.SimpleQueue = queue.SimpleQueue()
+        self._outbox.put(cfg)
+        self._threads = [
+            threading.Thread(target=_write, args=(Connection(down[1], readable=False), self._outbox),
+                             name="inlierpp-backend-writer", daemon=True),
+            threading.Thread(target=_read, args=(Connection(up[0], writable=False), self._results),
+                             name="inlierpp-backend-reader", daemon=True)]
+        for t in self._threads:
+            t.start()
+        self._closed = False
+        self._sent = self._got = 0                    # candidates handed to it, results taken
+        self._pending: Dict[int, tuple] = {}          # candidates handed over, not decided yet
+        self.msa = MsaView()
+        self.backend_timers = Timers()                # the back end's time per component
         self.wait = round(cfg.inlierpp.descriptor.wait_mult * cfg.inlierpp.msa.window_size)   # moving scans before a descriptor
         self.s: List[float] = []                      # arc length per scan
         self.keyframes: Dict[int, Tuple[InLiER_Keypoints, InLiER_Tokens]] = {}
@@ -187,8 +228,6 @@ class Pipeline:
         self.planes: Dict[int, np.ndarray] = {}       # keyframe -> GS's plane (gz, gx, gy), what T_ground is of
         self.ids: Dict[int, np.ndarray] = {}          # keyframe -> its tracks' GeLiFiSH ids, keyframes[j]'s order
         self._db_s: List[float] = []                  # arc length per keyframe, insertion order
-        self._db_t = np.zeros((0, 3))                 # and position, world frame
-        self._db_k = np.zeros(0, dtype=np.int64)      # and id
         self._queue: deque = deque()
         self._t_prev: Optional[np.ndarray] = None
         self._t_cand: Optional[np.ndarray] = None     # the last candidate's position
@@ -221,19 +260,20 @@ class Pipeline:
             self._t_cand = t
             plane = np.array(self.gf.ground.plane, dtype=np.float64)
             self._queue.append(_Candidate(k, self.s[k], self._moving, T_ws, plane, ground_transform(plane)))
-        out: List[Closure] = []
         while self._queue and self._moving - self._queue[0].m >= self.wait:
-            out += self._emit(self._queue.popleft())
-        return out
+            self._emit(self._queue.popleft())
+        return self._collect(wait=False)
 
     def finish(self) -> List[Closure]:
-        """End of the sequence: build the candidates still waiting."""
+        """End of the sequence: build the candidates still waiting, wait for the back end to finish every
+        candidate, and stop it."""
         with self.timers("pipeline"):
             self.built, self.queries = [], []
-            out: List[Closure] = []
             while self._queue:
-                out += self._emit(self._queue.popleft())
-            return out
+                self._emit(self._queue.popleft())
+            out = self._collect(wait=True)
+        self.close()
+        return out
 
     # ------------------------------------------------------------------
 
@@ -255,38 +295,152 @@ class Pipeline:
             keep &= kw.p @ T[2, :3] + T[2, 3] >= p.min_height
         return kw.p[keep], kw.Sigma_shape[keep], kw.shape_ok[keep], kw.ids[keep].astype(np.int64)
 
-    def _emit(self, c: _Candidate) -> List[Closure]:
+    def _emit(self, c: _Candidate) -> None:
+        """Build the candidate's descriptor and hand it to the back end."""
         tm = self.timers
         with tm("descriptor.tracks"):
             p, S, ok, ids = self._tracks(c)
         with tm("descriptor.build"):
             kp, tokens, vec = build(p, S, ok, c.T_ws, c.T_ground, self.cfg.inlierpp.inlier.inlier)
         self.built.append(Built(c.k, c.s, c.T_ws, len(self.s) - 1, kp, tokens, vec))
+        self._pending[c.k] = (kp, tokens, c.s, c.T_ws, c.plane, ids)
+        self._outbox.put((c.k, c.s, c.T_ws, vec, kp, tokens))
+        self._sent += 1
+
+    def _collect(self, wait: bool) -> List[Closure]:
+        """What the back end has finished (``wait``: everything handed to it), taken in order."""
         out: List[Closure] = []
-        events, t0 = self.msa.rmip.optimization_events, perf_counter()
-        picked = self.msa.update(c.k, c.T_ws, vec, data=(kp, tokens, c.s, c.T_ws, c.plane, ids))
-        if self.msa.rmip.optimization_events != events:   # "msa" is the optimisations; adds stay in "pipeline"
-            tm.part("msa", perf_counter() - t0)
-        for j, (kp_j, tok_j, s_j, T_j, plane_j, ids_j) in picked:
-            found = self._query(j, kp_j, tok_j, s_j, T_j[:3, 3])
-            out += found
-            self.matcher.add(j, tok_j)
-            self._db_s.append(s_j)
-            self._db_t = np.vstack([self._db_t, T_j[:3, 3]])
-            self._db_k = np.append(self._db_k, j)
-            self.keyframes[j] = (kp_j, tok_j)
-            self.T_ws[j] = T_j
-            self.planes[j] = plane_j
-            self.ids[j] = ids_j
+        while self._got < self._sent and (wait or not self._results.empty()):
+            r = self._results.get()
+            if r is None:
+                raise RuntimeError(f"inlierpp back end stopped (exit code {self._worker.wait()})")
+            if isinstance(r, str):
+                raise RuntimeError(f"inlierpp back end failed:\n{r}")
+            self._got += 1
+            out += self._take(r)
         return out
 
-    def _query(self, j: int, kp: InLiER_Keypoints, tokens: InLiER_Tokens, s: float, t: np.ndarray
+    def _take(self, r: "_Result") -> List[Closure]:
+        for name, seconds, calls in r.timers:
+            self.backend_timers.add(name, seconds, calls)
+        for j in r.picked:                              # keyframes now: what Uplink and viewers read
+            kp, tokens, s, T_ws, plane, ids = self._pending.pop(j)
+            self.keyframes[j] = (kp, tokens)
+            self.T_ws[j] = T_ws
+            self.planes[j] = plane
+            self.ids[j] = ids
+            self._db_s.append(s)
+        for j in [j for j in self._pending if j < r.first]:   # behind MSA's window: decided, not picked
+            del self._pending[j]
+        self.queries += r.queries
+        self.msa.take(r)
+        return r.closures
+
+    def close(self) -> None:
+        """Stop the back end (``finish`` does); what it had not finished is dropped."""
+        if self._closed:
+            return
+        self._closed = True
+        self._outbox.put(None)                          # the writer sends it, then closes the pipe
+        try:
+            self._worker.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self._worker.kill()
+            self._worker.wait()
+
+
+@dataclass
+class _Result:
+    """What the back end did with one candidate."""
+
+    k: int                              # the candidate
+    picked: List[int]                   # candidates MSA accepted on it, in order: keyframes now
+    first: int                          # its window's first candidate: every one before it is decided
+    queries: List[Query]
+    closures: List[Closure]
+    timers: List[Tuple[str, float, int]]   # (component, s, calls), as its Timers took them
+    window: Optional[Window]            # MSA's window, if it optimised on this candidate
+    window_indices: List[int]           # the candidates MSA holds now
+    events: int                         # its optimisations so far
+    draws: int                          # and its fallback draws
+
+
+class MsaView:
+    """What the back end's MSA last reported: :attr:`window` (:class:`inlierpp.keyframes.Window`, its last
+    optimisation), :attr:`indices` (every candidate accepted so far, in order), :attr:`window_indices` (the
+    candidates it holds), :attr:`events` (optimisations) and :attr:`draws` (RMIP's fallback draws)."""
+
+    def __init__(self) -> None:
+        self.window: Optional[Window] = None
+        self.indices: List[int] = []
+        self.window_indices: List[int] = []
+        self.events = self.draws = 0
+
+    def take(self, r: _Result) -> None:
+        if r.window is not None:
+            self.window = r.window
+        self.indices += r.picked
+        self.window_indices, self.events, self.draws = r.window_indices, r.events, r.draws
+
+
+class _LogTimers(Timers):
+    """Timers that also log every addition, for the back end to send back."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.log: List[Tuple[str, float, int]] = []
+
+    def add(self, name: str, seconds: float, calls: int = 1) -> None:
+        super().add(name, seconds, calls)
+        self.log.append((name, seconds, calls))
+
+
+class _Backend:
+    """MSA and the keyframe database: per candidate, MSA's picks, each one's query, then its place in the
+    database.  Its own process (:func:`_serve`); the pipeline keeps everything else."""
+
+    def __init__(self, cfg: _config.Config) -> None:
+        self.cfg = cfg
+        ic = cfg.inlierpp.inlier
+        # MSA's redundancy scored with InLiER's MINT (l1 intersection) on the compact histograms
+        self.msa = KeyframeSampler(cfg.inlierpp.msa, similarity=partial(mint_l1, eps=ic.shortlist.eps))
+        self.matcher = InLiER_Matcher(ic.inlier, ic.shortlist, ic.beam, verify_config=ic.verify)
+        self.keyframes: Dict[int, Tuple[InLiER_Keypoints, InLiER_Tokens]] = {}
+        self._db_s: List[float] = []                  # arc length per keyframe, insertion order
+        self._db_t = np.zeros((0, 3))                 # and position, world frame
+        self._db_k = np.zeros(0, dtype=np.int64)      # and id
+        self.timers = _LogTimers()
+
+    def candidate(self, k: int, s: float, T_ws: np.ndarray, vec: np.ndarray, kp: InLiER_Keypoints,
+                  tokens: InLiER_Tokens) -> _Result:
+        tm, msa = self.timers, self.msa
+        tm.log = []
+        queries: List[Query] = []
+        out: List[Closure] = []
+        with tm("backend"):
+            events, t0 = msa.rmip.optimization_events, perf_counter()
+            picked = msa.update(k, T_ws, vec, data=(kp, tokens, s, T_ws))
+            optimised = msa.rmip.optimization_events != events
+            if optimised:                               # "msa" is the optimisations; adds stay in "backend"
+                tm.part("msa", perf_counter() - t0)
+            for j, (kp_j, tok_j, s_j, T_j) in picked:
+                q = Query(j)
+                queries.append(q)
+                out += self._query(q, kp_j, tok_j, s_j, T_j[:3, 3])
+                self.matcher.add(j, tok_j)
+                self._db_s.append(s_j)
+                self._db_t = np.vstack([self._db_t, T_j[:3, 3]])
+                self._db_k = np.append(self._db_k, j)
+                self.keyframes[j] = (kp_j, tok_j)
+        win = [kf.index for kf in msa.rmip.window_keyframes.keyframes]
+        return _Result(k, [j for j, _ in picked], win[0] if win else k, queries, out, tm.log,
+                       msa.window if optimised else None, win, msa.rmip.optimization_events, msa.draws)
+
+    def _query(self, q: Query, kp: InLiER_Keypoints, tokens: InLiER_Tokens, s: float, t: np.ndarray
                ) -> List[Closure]:
         cc = self.cfg.inlierpp.closures
         n = bisect_right(self._db_s, s - cc.exclude)
         fit = cc.fit
-        q = Query(j)
-        self.queries.append(q)
         out: List[Closure] = []
         tm = self.timers
         near = None
@@ -304,12 +458,62 @@ class Pipeline:
             r = float(v.keypoint_inlier_ratio) if v.success else 0.0
             if fit is None:
                 q.verified.append((i, r, 0.0))
-                if v.success and r >= self.cfg.inlierpp.closures.threshold:
-                    out.append(Closure(j, i, v.T_sensor, r))
+                if v.success and r >= cc.threshold:
+                    out.append(Closure(q.k, i, v.T_sensor, r))
                 continue
             with tm("refine"):
                 T, f = refine(np.asarray(kp.p), np.asarray(db_kp.p), v.T_sensor) if v.success else (v.T_sensor, 0.0)
             q.verified.append((i, r, f))
             if f >= fit:
-                out.append(Closure(j, i, T, f))
+                out.append(Closure(q.k, i, T, f))
         return out
+
+
+def _write(conn: Connection, box: queue.SimpleQueue) -> None:
+    """The pipeline's writer thread: every message in ``box`` to the back end, up to and including ``None``."""
+    try:
+        while True:
+            m = box.get()
+            conn.send(m)
+            if m is None:
+                break
+    except OSError:                                     # the back end is gone: the reader reports it
+        pass
+    finally:
+        conn.close()
+
+
+def _read(conn: Connection, out: queue.SimpleQueue) -> None:
+    """The pipeline's reader thread: every message from the back end into ``out``, then ``None`` when it closes."""
+    try:
+        while True:
+            out.put(conn.recv())
+    except (EOFError, OSError):
+        out.put(None)
+    finally:
+        conn.close()
+
+
+def _serve(down: int, up: int) -> None:
+    """The back end's process, on pipe ends ``down`` (from the pipeline) and ``up`` (to it): the config first, then
+    a :class:`_Backend` answering each candidate with its :class:`_Result`, until ``None``.  A failure is sent back
+    as its traceback, and ends it."""
+    rx, tx = Connection(down, writable=False), Connection(up, readable=False)
+    try:
+        os.nice(BACKEND_NICE)
+    except OSError:
+        pass
+    cores = sorted(os.sched_getaffinity(0))             # BACKEND_CORES
+    if len(cores) > 1:
+        os.sched_setaffinity(0, cores[len(cores) // 2:])
+    try:
+        b = _Backend(rx.recv())
+        while (c := rx.recv()) is not None:
+            tx.send(b.candidate(*c))
+    except EOFError:                                    # the pipeline is gone
+        pass
+    except BaseException:
+        tx.send(traceback.format_exc())
+    finally:
+        rx.close()
+        tx.close()

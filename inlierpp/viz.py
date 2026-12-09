@@ -103,7 +103,7 @@ BOTTOM_HEIGHT = 370
 RUNTIME_WIDTH = 1100
 GAP = 6
 #: Runtime rows, by the component's first word, in pipeline order; how often memory is measured, s.
-_ORDER = ("gelifish", "descriptor", "msa", "inlier", "refine", "pipeline")
+_ORDER = ("gelifish", "descriptor", "msa", "inlier", "refine", "pipeline", "backend")
 MEMORY_EVERY = 1.0
 #: The memory walk (:func:`_nbytes`) visits every object the run holds, so it grows with the run: it waits at least
 #: this many times its own last duration, which keeps it under 1/MEMORY_SHARE of the time.
@@ -117,6 +117,8 @@ GAP_SPAN = 1000.0
 MEMORY_HISTORY = 3600
 #: Scans the runtime history plot shows.
 HISTORY = 300
+#: The uplink bars' least top, B (a line at half of it): a message is a few hundred bytes.
+MESSAGE_TOP = 1000
 #: Smoothing of the scan rate the menu bar shows (an exponential mean's weight on the newest scan),
 #: and the longest gap between two scans it counts, s: a longer one is a pause or a step.
 RATE_ALPHA = 0.1
@@ -360,7 +362,12 @@ class Viewer(_GelifishViewer):
         self._t_prev: Dict[str, Tuple[float, int]] = {}   # the pipeline's timers at the last scan: s, calls
         self._t_last: Dict[str, float] = {}       # per component, its time in the last scan that ran it, s
         self._t_scan = 0.0                        # the pipeline's time in the last scan, s
+        self._b_prev: Dict[str, Tuple[float, int]] = {}   # the back end's timers at the last scan: s, calls
+        self._b_last: Dict[str, float] = {}       # per back-end component, its time on the last candidate that ran it, s
+        self._b_scan = 0.0                        # the back end's time in the results the last scan took, s
         self._hist: deque = deque(maxlen=HISTORY)  # and in the last HISTORY scans, ms
+        self._hist_top: Optional[float] = None    # the history plot's top, ms
+        self._msg_top = MESSAGE_TOP               # the uplink bars' top, B
         self._mem_w = 200                         # the memory table's width last frame, px
         self._wall_last: Optional[float] = None   # wall seconds from the scan before to the last
         self._mem: List[Tuple[str, Optional[int]]] = []   # (what, bytes), measured every MEMORY_EVERY
@@ -493,13 +500,21 @@ class Viewer(_GelifishViewer):
             if tm.calls[c] != n0:
                 self._t_last[c] = t - t0
         self._t_prev = {c: (t, tm.calls[c]) for c, t in tm.total.items()}
+        bt = self._pl.backend_timers
+        self._b_scan = 0.0
+        for c, t in bt.total.items():
+            t0, n0 = self._b_prev.get(c, (0.0, 0))
+            self._b_scan += t - t0
+            if bt.calls[c] != n0:
+                self._b_last[c] = t - t0
+        self._b_prev = {c: (t, bt.calls[c]) for c, t in bt.total.items()}
         if not force:                             # the finish is no scan
             self._hist.append(1000 * self._t_scan)
         if not force and time.perf_counter() - self._mem_at < max(MEMORY_EVERY, MEMORY_SHARE * self._mem_cost):
             return
         self._mem_at = time.perf_counter()
         pl = self._pl
-        held = [("keyframes", _nbytes(pl.keyframes)), ("matcher database", _nbytes(pl.matcher)),
+        held = [("keyframes", _nbytes(pl.keyframes)),
                 ("poses, planes, ids", _nbytes(pl.T_ws, pl.planes, pl.ids)), ("MSA", _nbytes(pl.msa)),
                 ("candidate queue", _nbytes(pl._queue)),
                 ("viewer", _nbytes(self._built, self._path.segs, self._gt.segs, self._closure_segs.segs))]
@@ -642,7 +657,7 @@ class Viewer(_GelifishViewer):
         self._gt.draw(self, self._show_gt, MPL_PURPLE, self._traj_size)
         self._nodes("pp/kfs", self._show_kfs, [T[k][:3, 3] for k in pl.msa.indices if k in T],
                     MPL_BLUE, self._kf_size)
-        win = [kf.index for kf in pl.msa.rmip.window_keyframes.keyframes if kf.index in built]
+        win = [k for k in pl.msa.window_indices if k in built]
         self._segments("pp/window", self._show_window,
                        *axes(np.reshape([built[k].T_ws for k in win], (-1, 4, 4)), self._axis_size),
                        self._axis_thickness())
@@ -957,7 +972,7 @@ class Viewer(_GelifishViewer):
             imgui.text("window filling: no optimisation yet")
             imgui.end()
             return
-        imgui.text(f"optimisations {pl.msa.rmip.optimization_events}   last {w.ms:.1f} ms")
+        imgui.text(f"optimisations {pl.msa.events}   last {w.ms:.1f} ms")
         imgui.text(f"gap bounds [{w.delta_min:.1f}, {w.delta_max:.1f}] m   "
                    + (f"{len(w.subsets)} subsets passed them" if w.subsets
                       else "none passed: RMIP took the ends"))
@@ -1105,16 +1120,22 @@ class Viewer(_GelifishViewer):
 
     def _message_bars(self, w: int, h: int) -> None:
         """Each recent uplink message's bytes, stacked field by field from the header up, the
-        newest rightmost, as many as fit in ``w``."""
+        newest rightmost, as many as fit in ``w``; a line at half the top, labelled."""
         imgui = self._imgui
         bw, gap = 6, 2                                    # px: a bar, and the surface between two
         n = min(len(self._sizes), max(1, (w + gap) // (bw + gap)))
-        top = _nice(max(b for _, b in self._sizes[-n:]))
+        # At least MESSAGE_TOP; above it grown at once, shrunk only once it fits a quarter under (no flicker).
+        need = max(b for _, b in self._sizes[-n:])
+        if need > self._msg_top or (self._msg_top > MESSAGE_TOP and _nice(1.25 * need) < self._msg_top):
+            self._msg_top = max(MESSAGE_TOP, _nice(need if need > self._msg_top else 1.25 * need))
+        top = self._msg_top
         dl, x, y, mx = self._canvas("messages", w, h)
         lh = int(imgui.get_text_line_height())
         y0, H = y + h - 1, h - lh - 3                     # the baseline; the bars' height, under the top's label
         dl.add_text(_xy(x, y), _col32(_MUTED), f"{top:g} B")
         dl.add_line(_xy(x, y0 - H), _xy(x + w, y0 - H), _col32(_LINE))
+        dl.add_line(_xy(x, y0 - H // 2), _xy(x + w, y0 - H // 2), _col32(_LINE))
+        dl.add_text(_xy(x, y0 - H // 2 - lh), _col32(_MUTED), f"{top / 2:g} B")   # over the half line, under the bars
         dl.add_line(_xy(x, y0), _xy(x + w, y0), _col32(_AXIS))
         for j, fields in enumerate(self._fields[-n:]):
             bx = x + w - (n - j) * (bw + gap) + gap
@@ -1136,7 +1157,8 @@ class Viewer(_GelifishViewer):
     def _runtime_ui(self) -> None:
         """The "Runtime and memory" panel: per component -- the pipeline's :class:`Timers`, but for
         gelifish's and the pipeline's own overhead -- its calls, its time in the last scan that ran
-        it, and its mean and slowest call; the pipeline's total per scan (overhead included); this viewer's own time per
+        it, and its mean and slowest call -- the back end's components (its own process) among them; the total per scan of
+        both (overhead included); this viewer's own time per
         scan (building what it draws, the window's render and waits out); and the wall time between scans outside both
         (the driver reading the scan and encoding the uplink, the window rendering).  Then what
         the pipeline and this viewer hold, each one's share as a bar, and the process's resident
@@ -1155,13 +1177,17 @@ class Viewer(_GelifishViewer):
                 for h in ("component (ms)", "calls", "last", "mean", "peak"):
                     imgui.table_setup_column(h)
                 imgui.table_headers_row()
-                names = sorted(tm.total, key=lambda c: (_ORDER.index(c.split(".")[0]) if c.split(".")[0] in _ORDER
-                                                       else len(_ORDER), c))
-                # gelifish's and the pipeline's own time, outside their named parts, is in the total only
-                rows = [(c, str(tm.calls[c]), self._t_last.get(c), tm.total[c] / tm.calls[c], tm.peak[c])
-                        for c in names if c not in ("gelifish", "pipeline")]
-                rows.append(("total per scan", str(scans), self._t_scan,
-                             sum(tm.total.values()) / max(scans, 1), None))
+                # the scan loop's components and the back end's (its own process: msa, inlier, refine), one list;
+                # gelifish's, the pipeline's and the back end's own time, outside their named parts, is in the total only
+                bt = self._pl.backend_timers
+                comp = [(c, tm, self._t_last) for c in tm.total]
+                comp += [(c, bt, self._b_last) for c in bt.total if c not in tm.total]
+                comp.sort(key=lambda r: (_ORDER.index(r[0].split(".")[0]) if r[0].split(".")[0] in _ORDER
+                                         else len(_ORDER), r[0]))
+                rows = [(c, str(t.calls[c]), last.get(c), t.total[c] / t.calls[c], t.peak[c])
+                        for c, t, last in comp if c not in ("gelifish", "pipeline", "backend")]
+                rows.append(("total per scan", str(scans), self._t_scan + self._b_scan,
+                             (sum(tm.total.values()) + sum(bt.total.values())) / max(scans, 1), None))
                 v = self._t_views
                 if v[2]:                                 # this viewer, the window's render and waits out
                     rows.append(("viewer", str(v[2]), self._t_view, v[0] / v[2], v[1]))
@@ -1171,7 +1197,7 @@ class Viewer(_GelifishViewer):
                 for row in rows:
                     imgui.table_next_row()
                     imgui.table_next_column()
-                    if row[0] in tm.total:                   # the key to the budget bar
+                    if row[0] in tm.total or row[0] in bt.total:   # the key to the budget bar
                         self._swatch(_GROUPS.get(row[0].split(".")[0], _MUTED))
                     imgui.text("  " + row[0])
                     for cell in (row[1], *map(ms, row[2:])):
@@ -1211,8 +1237,8 @@ class Viewer(_GelifishViewer):
                         if mx is not None:
                             imgui.set_tooltip(f"{label}: {b / 1e6:.2f} MB, {100 * b / total:.0f} % of the numpy data held")
                 imgui.end_table()
-            imgui.text_disabled("C++ (GeLiFiSH's map, RMIP):")
-            imgui.text_disabled("in the resident memory only")
+            imgui.text_disabled("C++ (GeLiFiSH's map): resident only")
+            imgui.text_disabled("back end (MSA, database): own process")
             if w < 120:
                 imgui.text_disabled("wider (Layout): the plots")
             imgui.end_group()
@@ -1265,14 +1291,14 @@ class Viewer(_GelifishViewer):
             imgui.set_tooltip(f"scan {k[i]}   {mb[i]:.1f} MB\n{mb[i] - mb[0]:+.1f} MB since scan {k[0]}")
 
     def _budget(self, w: int) -> None:
-        """Beside the runtime table: the pipeline's mean time per scan, split by component (the
-        table's keys), on a track as long as the scan period (the data's own); under it, its time
+        """Beside the runtime table: the pipeline's mean time per scan, the back end's included, split by component
+        (the table's keys), on a track as long as the scan period (the data's own); under it, its time
         in each of the last HISTORY scans (fewer: as wide), the period a line across, the y axis in
         ms left of it, the first and last scan's index under it."""
         imgui, tm = self._imgui, self._pl.timers
         scans = max(tm.calls.get("pipeline", 0), 1)
         parts = dict.fromkeys((*_GROUPS, "other"), 0.0)   # ms per scan; "other": refine, the pipeline's own
-        for c, t in tm.total.items():
+        for c, t in [*tm.total.items(), *self._pl.backend_timers.total.items()]:   # the back end's too
             parts[c.split(".")[0] if c.split(".")[0] in _GROUPS else "other"] += 1000 * t / scans
         total = sum(parts.values())
         period = 1000 * self._rate[1] if self._rate is not None and self._rate[1] > 0 else None
@@ -1311,7 +1337,12 @@ class Viewer(_GelifishViewer):
         dl, x, y, mx = self._canvas("history", w, h)
         x0 = x + int(imgui.calc_text_size("000")[0]) + GAP   # right of the y axis' labels
         y0, y1 = y + h - lh - 3, y + lh // 2              # the baseline (the scans under it); the top
-        top = _nice(max(max(self._hist), period or 0.0, 1.0))
+        # Grown at once, shrunk only once it fits a quarter under: the period wobbles about a round 100 ms, and a
+        # top recomputed each frame would flicker between 100 and 200.
+        need = max(max(self._hist), period or 0.0, 1.0)
+        if self._hist_top is None or need > self._hist_top or _nice(1.25 * need) < self._hist_top:
+            self._hist_top = _nice(need if self._hist_top is None or need > self._hist_top else 1.25 * need)
+        top = self._hist_top
 
         def Y(v: float) -> int:
             return y0 - round((y0 - y1) * min(v / top, 1.0))
