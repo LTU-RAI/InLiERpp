@@ -12,6 +12,6 @@ from inlierpp.keyframes import KeyframeSampler, Window
 from inlierpp.pipeline import Built, Closure, Pipeline, Query
 from inlierpp.uplink import Uplink, parse
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["Config", "load", "Pipeline", "Closure", "Built", "Query", "KeyframeSampler", "Window",
            "Uplink", "parse", "build", "ground_transform"]
