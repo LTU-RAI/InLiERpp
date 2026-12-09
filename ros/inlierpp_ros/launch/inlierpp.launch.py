@@ -24,7 +24,7 @@ ARGS = ("config", "robot", "sensor", "cloud_topic", "world_frame", "marker_covar
 #: bool parameters, given only when set: one per optional topic (the node's TOPICS)
 FLAGS = tuple(f"publish_{t}" for t in ("keyframes", "closures", "gelifish_scan", "gelifish_keypoints",
                                        "gelifish_keypoints_global", "gelifish_markers", "gelifish_markers_global",
-                                       "descriptor")) + ("viewer",)
+                                       "descriptor")) + ("viewer", "input_reliable")
 
 
 def _robot(p: dict) -> str:

@@ -181,7 +181,7 @@ class InlierppNode(Node):
         config, sensor, robot = p("config", ""), p("sensor", ""), p("robot", "")
         cloud_topic, self.world = p("cloud_topic", "/cloud_registered_body"), p("world_frame", "camera_init")
         self.timeout = Duration(seconds=p("tf_timeout", 0.1))
-        reliable, log_period, viewer = p("input_reliable", False), p("log_period", 5.0), p("viewer", True)
+        reliable, log_period, viewer = p("input_reliable", True), p("log_period", 5.0), p("viewer", True)
         self.marker_sigma, marker_cov = p("marker_sigma", 2.0), p("marker_covariance", "support")
         if marker_cov not in ("support", "position"):
             raise ValueError(f"marker_covariance {marker_cov!r}: support or position")
@@ -201,7 +201,9 @@ class InlierppNode(Node):
         ic = cfg.inlierpp.inlier.inlier
         self.grid = (ic.N_h, ic.N_r, ic.N_s, ic.N_a)
         self.tf = Buffer()
-        self.tf_listener = TransformListener(self.tf, self, spin_thread=True)   # lookups wait while a scan runs
+        # its own node (None) on its own thread, so lookups wait while a scan runs: given this node, the thread
+        # and main()'s executor share its callbacks, and /tf stalls during the wait (half the scans skipped)
+        self.tf_listener = TransformListener(self.tf, None, spin_thread=True)
         qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE) if reliable else qos_profile_sensor_data
         self.create_subscription(PointCloud2, cloud_topic, self.on_cloud, qos)
         if log_period > 0:

@@ -12,8 +12,9 @@
     # stamp), e.g. FAST-LIO camera_init, GLIM odom / map.
     world_frame: camera_init
     tf_timeout: 0.2            # s to wait for that transform; the scan is skipped without it
-    input_reliable: false      # reliable input QoS: every scan of a reliable publisher (a bag); false (best
-                               # effort) is what a sensor driver publishes
+    input_reliable: true       # reliable input QoS: every scan of a reliable publisher (FAST-LIO, GLIM, a bag);
+                               # best effort drops most large clouds (0.6 of 10 Hz from FAST-LIO). false: for a
+                               # best-effort publisher, which a reliable subscription never matches
     log_period: 1.0            # s between status lines; 0: none
     viewer: true               # InLiERpp's live viewer window; without a display the node runs without it
     # Topics under <robot>/inlierpp/ besides the uplink (always on).  keyframes and closures are latched; the
