@@ -15,7 +15,7 @@ dependencies = [
     "pyyaml",
     "gelifish>=1.0.2,<2",
     "inlier>=1.2.1,<2",          # 1.2.1: shortlist(ids=), the closures gate
-    "optkey>=1.0,<2",
+    "optkey>=1.0.1,<2",           # 1.0.1: RMIP without its redundant steps, the same choices
 ]
 
 [project.optional-dependencies]
