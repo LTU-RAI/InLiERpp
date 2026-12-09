@@ -30,7 +30,7 @@ The server (CoMMergepp) has its own copy of InLiER under the same package name, 
 
 ## Pinned modules
 
-The submodules are pinned: GeLiFiSH `v1.0.1`, InLiER `v1.2.1`, opt-key `v1.0.0`.
+The submodules are pinned: GeLiFiSH `v1.0.2`, InLiER `v1.2.1`, opt-key `v1.0.0`.
 
 ## Tests
 

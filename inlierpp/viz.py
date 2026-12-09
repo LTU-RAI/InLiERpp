@@ -105,6 +105,12 @@ GAP = 6
 #: Runtime rows, by the component's first word, in pipeline order; how often memory is measured, s.
 _ORDER = ("gelifish", "descriptor", "msa", "inlier", "refine", "pipeline")
 MEMORY_EVERY = 1.0
+#: The memory walk (:func:`_nbytes`) visits every object the run holds, so it grows with the run: it waits at least
+#: this many times its own last duration, which keeps it under 1/MEMORY_SHARE of the time.
+MEMORY_SHARE = 50
+#: Segments per drawable of a layer that only grows (the trajectories, the closures): a full piece is uploaded once
+#: and left, so a scan re-uploads one piece, not the whole run.
+SEG_CHUNK = 2000
 #: Metres of the run, back from the newest keyframe, the keyframe gap plot shows (the rest: its totals).
 GAP_SPAN = 1000.0
 #: Memory samples the plot keeps: an hour of them.
@@ -310,8 +316,8 @@ class Viewer(_GelifishViewer):
 
     def __init__(self, pipeline: Pipeline, *, sigma: Optional[float] = None, title: str = "inlierpp",
                  live: bool = False) -> None:
-        """``live``: the scans come as they happen (a ROS node), so the viewer never holds the run: no pause, step
-        or fps cap, and it plays from the first scan."""
+        """``live``: the scans come as they happen (a ROS node), so the viewer never holds the run: no pause or
+        step, it plays from the first scan, and its fps cap skips draws instead of waiting."""
         super().__init__(pipeline.gf, sigma=sigma, title=title)
         self._live = self._playing = live
         self._theme = _theme(self._imgui)
@@ -324,9 +330,17 @@ class Viewer(_GelifishViewer):
         # every built candidate is kept (~15 kB each) so any keyframe can be picked;
         # keep keyframes only if a city-scale run makes this matter.
         self._built: Dict[int, Built] = {}
-        self._xyz: List[np.ndarray] = []                         # sensor position per scan
         self._closures: list = []
-        self._gt: List[np.ndarray] = []                          # GT position per scan, run's frame
+        # what only grows, as segments in pieces: the sensor's path, GT's (the run's frame), the closures
+        self._path, self._gt = _Chunks("pp/traj"), _Chunks("pp/gt")
+        self._closure_segs, self._closures_open = _Chunks("pp/closures"), []   # and those not drawable yet
+        self._p_last: Optional[np.ndarray] = None                # the last sensor and GT positions
+        self._gt_last: Optional[np.ndarray] = None
+        self._mem_cost = 0.0                      # the last memory walk's seconds
+        self._t_wait = 0.0                        # the window's seconds in this scan: render, pause, fps cap
+        self._t_view: Optional[float] = None      # this viewer's seconds for the last scan, the window's waits out
+        self._t_views: List[float] = [0.0, 0.0, 0]   # and over the run: sum, peak, count
+        self._drawn_at = -1.0                     # live: when the scene was last drawn
         self._align: Optional[np.ndarray] = None                 # GT -> the run's frame
         self._queries: List[Tuple[int, int, float, float]] = []  # per query: k, its best match, ratio, fit
         # per keyframe: k, arc length, gap to the one before and the bounds it was chosen under (m)
@@ -416,14 +430,15 @@ class Viewer(_GelifishViewer):
         twice).  ``False`` once the window is closed."""
         if self.closed():
             return False
+        t0, self._t_wait = time.perf_counter(), 0.0
         T_ws = np.asarray(T_ws, dtype=np.float64)
         self._anchor(T_ws)
         self._T = T_ws
-        self._xyz.append(T_ws[:3, 3].copy())
+        self._p_last = self._path.extend(self._p_last, T_ws[:3, 3].copy())
         if T_gt is not None:
             if self._align is None:
                 self._align = T_ws @ np.linalg.inv(T_gt)
-            self._gt.append((self._align @ T_gt)[:3, 3])
+            self._gt_last = self._gt.extend(self._gt_last, (self._align @ T_gt)[:3, 3])
         self._take(closures)
         self._sent(payloads)
         self._tick(stamp)
@@ -432,7 +447,11 @@ class Viewer(_GelifishViewer):
         # drawn instead, so its list keeps only the newest pose (which `follow` still reads).
         self._traj.clear()
         # Last: it renders, and while paused it is where the run waits.
-        return self.on_frame(self._pl.report, stamp, T_ws)
+        alive = self.on_frame(self._pl.report, stamp, T_ws)
+        self._t_view = time.perf_counter() - t0 - self._t_wait
+        v = self._t_views
+        v[:] = v[0] + self._t_view, max(v[1], self._t_view), v[2] + 1
+        return alive
 
     def finish(self, closures=(), payloads: Sequence[bytes] = ()) -> None:
         """Draw what :meth:`Pipeline.finish` built and closed, and its uplink payloads, then hold
@@ -444,11 +463,14 @@ class Viewer(_GelifishViewer):
         super().finish()
 
     def _pump(self) -> None:
-        """Render; live, nothing more (gelifish's waits on its pause and fps cap)."""
+        """Render; live, nothing more (gelifish's waits on its pause and fps cap).  The time it takes, render
+        and waits, is not counted as this viewer's."""
+        t0 = time.perf_counter()
         if self._live:
             self._viewer.spin_once()
         else:
             super()._pump()
+        self._t_wait += time.perf_counter() - t0
 
     def _tick(self, stamp: float) -> None:
         """Fold this scan into the scan rate: wall and data seconds since the last one."""
@@ -473,14 +495,15 @@ class Viewer(_GelifishViewer):
         self._t_prev = {c: (t, tm.calls[c]) for c, t in tm.total.items()}
         if not force:                             # the finish is no scan
             self._hist.append(1000 * self._t_scan)
-        if not force and time.perf_counter() - self._mem_at < MEMORY_EVERY:
+        if not force and time.perf_counter() - self._mem_at < max(MEMORY_EVERY, MEMORY_SHARE * self._mem_cost):
             return
         self._mem_at = time.perf_counter()
         pl = self._pl
         held = [("keyframes", _nbytes(pl.keyframes)), ("matcher database", _nbytes(pl.matcher)),
                 ("poses, planes, ids", _nbytes(pl.T_ws, pl.planes, pl.ids)), ("MSA", _nbytes(pl.msa)),
                 ("candidate queue", _nbytes(pl._queue)),
-                ("viewer", _nbytes(self._built, self._xyz, self._gt))]
+                ("viewer", _nbytes(self._built, self._path.segs, self._gt.segs, self._closure_segs.segs))]
+        self._mem_cost = time.perf_counter() - self._mem_at
         rss, peak = _resident()
         if rss is not None:                        # the scan being drawn: on_frame counts it next
             self._rss.append((self._index if force else self._index + 1, rss))
@@ -510,6 +533,13 @@ class Viewer(_GelifishViewer):
             if q.verified:
                 self._queries.append((q.k, *max(q.verified, key=lambda v: v[1] if fit is None else v[2])))
         self._closures += list(closures)
+        T, open_ = pl.T_ws, []
+        for c in self._closures_open + list(closures):
+            if c.query in T and c.match in T:
+                self._closure_segs.segs.append(np.array([T[c.query][:3, 3], T[c.match][:3, 3]]))
+            else:
+                open_.append(c)
+        self._closures_open = open_
         w = pl.msa.window
         if w is not None and w is not self._window:       # one window per update: a second one's bounds are lost
             self._bounds.update(dict.fromkeys(w.chosen[1:], (w.delta_min, w.delta_max)))
@@ -546,12 +576,20 @@ class Viewer(_GelifishViewer):
         """gelifish's, with this viewer's flat paints: gelifish reads them as module constants."""
         # shortcut: swaps gelifish's constants around the call; drop it once gelifish's Viewer
         # keeps its flat colours per instance
+        if self._skip():
+            return
+        self._drawn_at = time.perf_counter()
         saved = _gf_viz.SCAN_FLAT, _gf_viz.KP_FLAT
         _gf_viz.SCAN_FLAT, _gf_viz.KP_FLAT = tuple(self._scan_paint), tuple(self._kp_paint)
         try:
             super()._draw()
         finally:
             _gf_viz.SCAN_FLAT, _gf_viz.KP_FLAT = saved
+
+    def _skip(self) -> bool:
+        """Live, a draw sooner than the fps cap allows is skipped: the scans keep their own rate, and the next
+        draw shows all they brought.  A scan's two draws (ours in :meth:`_take`, then gelifish's) agree."""
+        return self._live and self._fps_cap > 0 and time.perf_counter() - self._drawn_at < 1 / self._fps_cap
 
     def _paints(self, imgui) -> bool:
         """Pickers for the flat paints in use; whether one moved."""
@@ -597,11 +635,11 @@ class Viewer(_GelifishViewer):
 
     def _draw_pipeline(self) -> None:
         """Trajectory, keyframes, MSA's live window, closures and the selected descriptor."""
+        if self._skip():
+            return
         pl, built, T = self._pl, self._built, self._pl.T_ws
-        P = np.asarray(self._xyz).reshape(-1, 3)
-        self._segments("pp/traj", True, np.stack([P[:-1], P[1:]], axis=1), MPL_BLUE, self._traj_size)
-        G = np.asarray(self._gt).reshape(-1, 3)
-        self._segments("pp/gt", self._show_gt, np.stack([G[:-1], G[1:]], axis=1), MPL_PURPLE, self._traj_size)
+        self._path.draw(self, True, MPL_BLUE, self._traj_size)
+        self._gt.draw(self, self._show_gt, MPL_PURPLE, self._traj_size)
         self._nodes("pp/kfs", self._show_kfs, [T[k][:3, 3] for k in pl.msa.indices if k in T],
                     MPL_BLUE, self._kf_size)
         win = [kf.index for kf in pl.msa.rmip.window_keyframes.keyframes if kf.index in built]
@@ -610,9 +648,7 @@ class Viewer(_GelifishViewer):
                        self._axis_thickness())
         if self._T is not None:              # gelifish's, redrawn so the size knob acts while paused
             self._triad("cur/pose", self._T)
-        self._segments("pp/closures", self._show_closures,
-                       [[T[c.query][:3, 3], T[c.match][:3, 3]] for c in self._closures
-                        if c.query in T and c.match in T], CLOSURE_COLOR, CLOSURE_THICKNESS)
+        self._closure_segs.draw(self, self._show_closures, CLOSURE_COLOR, CLOSURE_THICKNESS)
         b = built.get(self._sel)
         if b is None:
             self._viewer.remove_drawable("pp/desc/pose")
@@ -708,8 +744,8 @@ class Viewer(_GelifishViewer):
         before = self._state()
         if imgui.begin_main_menu_bar():
             if imgui.begin_menu("Playback"):
-                if not self._live:
-                    _, self._fps_cap = imgui.slider_float("fps (0 = free)", self._fps_cap, 0.0, 60.0, "%.0f")
+                _, self._fps_cap = imgui.slider_float("draw fps (0 = every scan)" if self._live else "fps (0 = free)",
+                                                      self._fps_cap, 0.0, 60.0, "%.0f")
                 if imgui.menu_item("Close"):
                     self._viewer.close()
                 imgui.end_menu()
@@ -1100,8 +1136,9 @@ class Viewer(_GelifishViewer):
     def _runtime_ui(self) -> None:
         """The "Runtime and memory" panel: per component -- the pipeline's :class:`Timers`, but for
         gelifish's and the pipeline's own overhead -- its calls, its time in the last scan that ran
-        it, and its mean and slowest call; the pipeline's total per scan (overhead included), and the wall time between scans outside it
-        (the driver reading the scan and encoding the uplink, and this viewer drawing).  Then what
+        it, and its mean and slowest call; the pipeline's total per scan (overhead included); this viewer's own time per
+        scan (building what it draws, the window's render and waits out); and the wall time between scans outside both
+        (the driver reading the scan and encoding the uplink, the window rendering).  Then what
         the pipeline and this viewer hold, each one's share as a bar, and the process's resident
         memory; the plots of both beside their tables, in what width is left, halved."""
         imgui, tm = self._imgui, self._pl.timers
@@ -1125,8 +1162,12 @@ class Viewer(_GelifishViewer):
                         for c in names if c not in ("gelifish", "pipeline")]
                 rows.append(("total per scan", str(scans), self._t_scan,
                              sum(tm.total.values()) / max(scans, 1), None))
+                v = self._t_views
+                if v[2]:                                 # this viewer, the window's render and waits out
+                    rows.append(("viewer", str(v[2]), self._t_view, v[0] / v[2], v[1]))
                 if self._wall_last is not None:
-                    rows.append(("outside it", "", max(self._wall_last - self._t_scan, 0.0), None, None))
+                    rows.append(("outside both", "", max(self._wall_last - self._t_scan - (self._t_view or 0.0), 0.0),
+                                 None, None))
                 for row in rows:
                     imgui.table_next_row()
                     imgui.table_next_column()
@@ -1299,6 +1340,39 @@ class Viewer(_GelifishViewer):
             dl.add_line(_xy(pts[i][0], y1), _xy(pts[i][0], y0), _col32(_MUTED))
             imgui.set_tooltip(f"scan {self._index - (n - 1 - i)}   {self._hist[i]:.1f} ms"
                               + (f"\n{100 * self._hist[i] / period:.0f} % of the scan period" if period else ""))
+
+class _Chunks:
+    """A layer of segments that only grows -- a path, the closures -- drawn as ``name/0``, ``name/1``, ... of
+    SEG_CHUNK segments each.  A draw uploads only the pieces with segments not drawn yet: the open one, and once a
+    piece just filled; a full piece is never uploaded again until a knob (shown, colour, thickness) changes."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.segs: List[np.ndarray] = []       # (2, 3) world-frame segments, in order
+        self.drawn = 0                         # how many of them are on screen
+        self.key = None                        # the knobs they were drawn with
+
+    def extend(self, last: Optional[np.ndarray], p: np.ndarray) -> np.ndarray:
+        """Continue the path from ``last`` (None: it starts here) to ``p``; returns ``p``, the new last point."""
+        if last is not None:
+            self.segs.append(np.array([last, p]))
+        return p
+
+    def draw(self, viewer: "Viewer", show: bool, rgba, thickness: float) -> None:
+        key = (show, tuple(rgba), thickness)
+        if key != self.key:                    # every piece again, under the new knobs
+            for i in range(-(-self.drawn // SEG_CHUNK)):
+                viewer._viewer.remove_drawable(f"{self.name}/{i}")
+            self.drawn, self.key = 0, key
+        if not show:
+            return
+        n = len(self.segs)
+        while self.drawn < n:
+            i = self.drawn // SEG_CHUNK
+            hi = min(n, (i + 1) * SEG_CHUNK)
+            viewer._segments(f"{self.name}/{i}", True, self.segs[i * SEG_CHUNK:hi], rgba, thickness)
+            self.drawn = hi
+
 
 def _xy(x: float, y: float) -> np.ndarray:
     return np.array([x, y])
