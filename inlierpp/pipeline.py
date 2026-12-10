@@ -33,7 +33,8 @@ finish them all, and stops it.  The candidates of MSA's last, unfilled window ne
 
 For a viewer, :attr:`Pipeline.report` keeps GeLiFiSH's report of the last scan,
 :attr:`Pipeline.built` the descriptors (:class:`Built`) the last ``update`` / ``finish`` built and
-:attr:`Pipeline.queries` the place-recognition queries (:class:`Query`) whose results it took; :attr:`Pipeline.msa`
+:attr:`Pipeline.queries` the place-recognition queries (:class:`Query`) whose results it took, each with the scan
+it was decided at (:attr:`Query.scan`, what a synchronous pipeline would have returned it at); :attr:`Pipeline.msa`
 what the back end's MSA last reported (:class:`MsaView`) and :attr:`Pipeline.backend_timers` its time per
 component.
 """
@@ -154,6 +155,9 @@ class Query:
     # every candidate verified, BEAM order: (keyframe, keypoint inlier ratio; 0 failed,
     # refine fit; 0 unless inlierpp.closures.fit is set)
     verified: List[Tuple[int, float, float]] = field(default_factory=list)
+    # the scan it was decided at: the one whose update handed MSA the candidate that picked it; len(s) when
+    # finish did.  The scan a synchronous pipeline would have returned it at, whatever the back end's timing
+    scan: int = -1
 
 
 def candidates(m: InLiER_Matcher, tokens: InLiER_Tokens, n: int, topv: int,
@@ -219,6 +223,7 @@ class Pipeline:
         self._closed = False
         self._sent = self._got = 0                    # candidates handed to it, results taken
         self._pending: Dict[int, tuple] = {}          # candidates handed over, not decided yet
+        self._at: Dict[int, int] = {}                 # candidate -> the scan it was handed over at (Query.scan)
         self.msa = MsaView()
         self.backend_timers = Timers()                # the back end's time per component
         self.wait = round(cfg.inlierpp.descriptor.wait_mult * cfg.inlierpp.msa.window_size)   # moving scans before a descriptor
@@ -261,7 +266,7 @@ class Pipeline:
             plane = np.array(self.gf.ground.plane, dtype=np.float64)
             self._queue.append(_Candidate(k, self.s[k], self._moving, T_ws, plane, ground_transform(plane)))
         while self._queue and self._moving - self._queue[0].m >= self.wait:
-            self._emit(self._queue.popleft())
+            self._emit(self._queue.popleft(), k)
         return self._collect(wait=False)
 
     def finish(self) -> List[Closure]:
@@ -270,7 +275,7 @@ class Pipeline:
         with self.timers("pipeline"):
             self.built, self.queries = [], []
             while self._queue:
-                self._emit(self._queue.popleft())
+                self._emit(self._queue.popleft(), len(self.s))
             out = self._collect(wait=True)
         self.close()
         return out
@@ -295,8 +300,8 @@ class Pipeline:
             keep &= kw.p @ T[2, :3] + T[2, 3] >= p.min_height
         return kw.p[keep], kw.Sigma_shape[keep], kw.shape_ok[keep], kw.ids[keep].astype(np.int64)
 
-    def _emit(self, c: _Candidate) -> None:
-        """Build the candidate's descriptor and hand it to the back end."""
+    def _emit(self, c: _Candidate, at: int) -> None:
+        """Build the candidate's descriptor and hand it to the back end, at scan ``at`` (``len(s)``: finish)."""
         tm = self.timers
         with tm("descriptor.tracks"):
             p, S, ok, ids = self._tracks(c)
@@ -304,6 +309,7 @@ class Pipeline:
             kp, tokens, vec = build(p, S, ok, c.T_ws, c.T_ground, self.cfg.inlierpp.inlier.inlier)
         self.built.append(Built(c.k, c.s, c.T_ws, len(self.s) - 1, kp, tokens, vec))
         self._pending[c.k] = (kp, tokens, c.s, c.T_ws, c.plane, ids)
+        self._at[c.k] = at
         self._outbox.put((c.k, c.s, c.T_ws, vec, kp, tokens))
         self._sent += 1
 
@@ -332,6 +338,9 @@ class Pipeline:
             self._db_s.append(s)
         for j in [j for j in self._pending if j < r.first]:   # behind MSA's window: decided, not picked
             del self._pending[j]
+        at = self._at.pop(r.k)
+        for q in r.queries:
+            q.scan = at
         self.queries += r.queries
         self.msa.take(r)
         return r.closures

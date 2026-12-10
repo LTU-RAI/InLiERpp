@@ -6,7 +6,7 @@ package_name = "inlierpp_ros"
 
 setup(
     name=package_name,
-    version="0.2.0",
+    version="0.2.1",
     packages=[package_name],
     data_files=[
         ("share/ament_index/resource_index/packages", [f"resource/{package_name}"]),
