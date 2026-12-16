@@ -222,7 +222,7 @@ class InlierppNode(Node):
         elif viewer:
             try:
                 from inlierpp.viz import Viewer         # pyridescence, only for the viewer
-                self.viewer = Viewer(self.pl, title=f"inlierpp -- {cfg.inlierpp.robot or 'robot'}", live=True)
+                self.viewer = Viewer(self.pl, title=f"inlierpp -- {cfg.inlierpp.robot or self.get_namespace().strip('/') or 'robot'}", live=True)
             except Exception as e:                      # noqa: BLE001 -- the stream must not depend on the window
                 self.get_logger().warn(f"viewer: {e!r}, running without it")
         self.get_logger().info(f"{cloud_topic} -> {self.get_namespace().rstrip('/')}/{ns}/"

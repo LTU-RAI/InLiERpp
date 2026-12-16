@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -508,6 +509,7 @@ def _serve(down: int, up: int) -> None:
     a :class:`_Backend` answering each candidate with its :class:`_Result`, until ``None``.  A failure is sent back
     as its traceback, and ends it."""
     rx, tx = Connection(down, writable=False), Connection(up, readable=False)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)        # a terminal's Ctrl+C hits it too: the pipeline ends it
     try:
         os.nice(BACKEND_NICE)
     except OSError:
